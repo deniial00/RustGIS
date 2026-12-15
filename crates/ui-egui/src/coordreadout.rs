@@ -138,10 +138,20 @@ impl CoordReadout {
     }
 }
 
+/// The format the pointer's place is read in on `map`: `chosen`, except on a local engineering
+/// drawing's map (#1971), where degrees, UTM and MGRS name no place: its own metres there.
+pub fn on_map(chosen: CoordReadout, map: &rustgis_engine::map::Map) -> CoordReadout {
+    let engineering = map.projection == rustgis_engine::map::Projection::Engineering;
+    if engineering && !matches!(chosen, CoordReadout::Map | CoordReadout::Layer) { CoordReadout::Map } else { chosen }
+}
+
 /// The name [`MapSystem::name`] gives a projection.
 fn system_name(p: &rustgis_engine::map::Projection) -> String {
     let label = p.label();
-    if matches!(p, rustgis_engine::map::Projection::WebMercator) || label.starts_with("EPSG:") || label.starts_with("ESRI:") {
+    if matches!(p, rustgis_engine::map::Projection::WebMercator | rustgis_engine::map::Projection::Engineering)
+        || label.starts_with("EPSG:")
+        || label.starts_with("ESRI:")
+    {
         label
     } else {
         p.code()
@@ -224,7 +234,8 @@ impl MapSystem {
             return None;
         }
         let ground = map.ground_res();
-        let (plane, to_meter) = if crs == Crs::WebMercator {
+        // A local engineering drawing is laid on Web Mercator's plane, in its metres (#1971).
+        let (plane, to_meter) = if matches!(crs, Crs::WebMercator | Crs::Engineering) {
             (Plane::Flat(Flat::Mercator), 1.0)
         } else {
             let t = layer_conversion(crs)?;
@@ -244,7 +255,7 @@ impl MapSystem {
     }
 
     /// The system's name, as it can be given back to `map.projection`: its EPSG or ESRI code
-    /// (`EPSG:2056`), `Web Mercator`, else the map's projection code (`robinson +lon_0=150`,
+    /// (`EPSG:2056`), `Web Mercator`, `Engineering (local metres)`, else the map's projection code (`robinson +lon_0=150`,
     /// `local:7.4386,46.9511`), which, unlike a preset's or a local view's display name, names
     /// the system exactly.
     pub fn name(&self) -> &str {
@@ -282,6 +293,24 @@ impl MapSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a local engineering drawing's map (#1971) the pointer reads in the drawing's metres,
+    /// whatever format is chosen, named so it can be given back to `map.projection`.
+    #[test]
+    fn an_engineering_map_reads_in_local_metres() {
+        use rustgis_engine::map::{Map, Projection};
+        let mut map = Map::new("Section");
+        map.set_projection(Projection::Engineering);
+        for chosen in CoordReadout::ALL {
+            let shown = on_map(chosen, &map);
+            assert!(matches!(shown, CoordReadout::Map | CoordReadout::Layer), "{chosen:?}");
+        }
+        let system = MapSystem::of(&map).unwrap();
+        assert_eq!(Projection::from_code(system.name()), Ok(Projection::Engineering));
+        let at = rustgis_engine::geom::merc_to_lonlat(Coord::new(250.0, -40.0));
+        let text = CoordReadout::Map.format(at, true, Some(&system)).unwrap();
+        assert!(text.contains("250") && text.contains("-40"), "{text}");
+    }
 
     #[test]
     fn a_click_steps_through_every_format_and_back() {
