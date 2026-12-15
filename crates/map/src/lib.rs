@@ -555,9 +555,10 @@ impl Layer {
         }
     }
 
-    /// Whether saving this layer serializes a [`rustgis_data::raster::Crs`] requiring `crs-wkt`.
+    /// Whether saving this layer serializes a [`rustgis_data::raster::Crs`] for which `pred` holds
+    /// (such as [`rustgis_data::raster::Crs::needs_wkt`], one requiring `crs-wkt`).
     /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
-    pub fn needs_wkt(&self) -> bool {
+    pub fn any_saved_crs(&self, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
         let Self {
             id: _,
             name: _,
@@ -634,7 +635,7 @@ impl Layer {
             levels_unread: _,
             stroke_reads: _,
         } = self;
-        dataset.needs_wkt() || source.as_ref().is_some_and(source::SourceLayer::needs_wkt)
+        dataset.any_saved_crs(pred) || source.as_ref().is_some_and(|s| s.any_saved_crs(pred))
     }
 
     /// Identifies this live layer, independently of its reusable map-local ID.
@@ -3422,9 +3423,10 @@ pub struct LabelDisplay {
 }
 
 impl Map {
-    /// Whether saving this map serializes a [`rustgis_data::raster::Crs`] requiring `crs-wkt`.
+    /// Whether saving this map serializes a [`rustgis_data::raster::Crs`] for which `pred` holds
+    /// (such as [`rustgis_data::raster::Crs::needs_wkt`], one requiring `crs-wkt`).
     /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
-    pub fn needs_wkt(&self) -> bool {
+    pub fn any_saved_crs(&self, pred: impl Fn(rustgis_data::raster::Crs) -> bool + Copy) -> bool {
         let Self {
             name: _,
             offline_area_id: _,
@@ -3456,7 +3458,7 @@ impl Map {
             next_layer_id: _,
             instance_id: _,
         } = self;
-        layers.iter().any(Layer::needs_wkt)
+        layers.iter().any(|l| l.any_saved_crs(pred))
     }
 
     /// All local linked files and record-only provenance in serialization order.
@@ -4650,8 +4652,8 @@ impl Map {
 
     /// The system the map's coordinates are in, when geometry there is drawn as it is
     /// ([`projection::Flat::held`]): Web Mercator's on its map, and the one a map in a projected
-    /// system names ([`projection::Flat::direct_system`]). `None` for the globe and every other
-    /// map.
+    /// system names ([`projection::Flat::direct_system`]), and a local engineering drawing's on
+    /// its map. `None` for the globe and every other map.
     pub fn own_system(&self) -> Option<rustgis_data::raster::Crs> {
         Self::own_system_of(&self.flat(), &self.projection)
     }
@@ -4659,6 +4661,9 @@ impl Map {
     fn own_system_of(flat: &projection::Flat, projection: &Projection) -> Option<rustgis_data::raster::Crs> {
         if projection.is_globe() {
             return None;
+        }
+        if *projection == Projection::Engineering {
+            return Some(rustgis_data::raster::Crs::Engineering);
         }
         match flat {
             projection::Flat::Mercator => Some(rustgis_data::raster::Crs::WebMercator),
@@ -4772,8 +4777,14 @@ impl Map {
     /// The built-in basemap's (background, land, land outline, graticule) colours. The world
     /// outline is the Earth's, so on another body the background is plain: the land's grey, with
     /// no land drawn on it (#223). A blank basemap's paper colour (#2532) is its background and its
-    /// land, on any body.
+    /// land, on any body. A local engineering drawing's map is always on the blank paper: it has
+    /// no place on the globe for land and water.
     pub fn palette(&self) -> (Rgba, Rgba, Rgba, Rgba) {
+        if self.projection == Projection::Engineering {
+            let (_, land, outline, grat) = Basemap::Blank.palette();
+            let paper = self.paper.map(|c| Rgba::rgb(c.r(), c.g(), c.b())).unwrap_or(land);
+            return (paper, paper, outline, grat);
+        }
         let (water, land, outline, grat) = self.basemap.palette();
         if let Some(paper) = self.blank_paper() {
             return (paper, paper, outline, grat);
@@ -4804,8 +4815,12 @@ impl Map {
         land != water
     }
 
-    /// Ground metres on the map's body per map unit at a point in map coordinates.
+    /// Ground metres on the map's body per map unit at a point in map coordinates: 1 on a local
+    /// engineering drawing's map, whose units are its metres.
     pub fn ground_per_unit(&self, at: Coord) -> f64 {
+        if self.projection == Projection::Engineering {
+            return 1.0;
+        }
         self.flat().ground_per_unit(at) * self.body().ratio()
     }
 
@@ -5769,6 +5784,23 @@ fn shapes_of<'a>(own: bool, rows: &'a rustgis_data::Features, copies: &'a [Optio
 
 #[cfg(test)]
 mod tests {
+    /// A local engineering drawing's map (#1971) is measured in its own metres, on the blank
+    /// paper, and is the system its layers are drawn in as they are.
+    #[test]
+    fn an_engineering_map_is_in_local_metres_on_blank_paper() {
+        use super::*;
+        assert_eq!(Projection::from_code("Engineering"), Ok(Projection::Engineering));
+        let mut map = Map::new("m");
+        map.set_projection(Projection::Engineering);
+        for at in [Coord::new(0.0, 0.0), Coord::new(0.0, 5_000_000.0)] {
+            assert_eq!(map.ground_per_unit(at), 1.0);
+        }
+        assert!(!map.draws_world_outline());
+        assert_eq!(map.own_system(), Some(rustgis_data::raster::Crs::Engineering));
+        let flat = map.flat();
+        assert!(flat.held(rustgis_data::raster::Crs::Engineering).is_ok_and(|h| h.is_identity()));
+    }
+
     /// A frame's ground that holds the whole layer keeps every drawn row, as no ground does, and
     /// skips the walk over the shapes; one over part of the layer keeps that part (#4495).
     #[test]

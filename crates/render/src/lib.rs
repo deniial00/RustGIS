@@ -6283,7 +6283,8 @@ fn render_frame_attempt(
     let grat = map.graticule_rgba();
     macro_rules! draw_graticule {
         () => {{
-            if map.graticule && grat.a() > 0 {
+            // A local engineering drawing has no latitudes and longitudes to draw.
+            if map.graticule && grat.a() > 0 && map.projection != rustgis_map::Projection::Engineering {
                 let p = paint(grat, 1.0);
                 // A measured, UTM or MGRS graticule's lines (#1042), else latitudes and longitudes; the
                 // MGRS grid's grid zone designations and 100 km lines (`major`) are drawn heavier.

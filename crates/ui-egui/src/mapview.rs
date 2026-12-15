@@ -4788,14 +4788,30 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
             // On the map's body: the Earth measures on the WGS 84 ellipsoid, so the panel agrees
             // with the geoprocessing tools (#939); another body measures on its sphere and scales.
             let body = app.session.map().body();
+            // A local engineering drawing (#1971) measures on its own plane, in its metres: Web
+            // Mercator's, which it is laid on.
+            let engineering = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
+            let on_plane = |pts: &[Coord]| pts.iter().map(|c| rustgis_engine::geom::lonlat_to_merc(*c)).collect::<Vec<_>>();
             #[expect(clippy::disallowed_methods, reason = "another body measures on its sphere, scaled by `Body`")]
             let measure_length = |pts: &[Coord]| {
-                if body.is_earth() { wgs84_length_m(pts) } else { body.length(geodesic_length_m(pts)) }
+                if engineering {
+                    rustgis_engine::data::Geometry::Line(vec![on_plane(pts)])
+                        .planar_measure(rustgis_engine::data::Measure::Length)
+                        .unwrap_or(0.0)
+                } else if body.is_earth() {
+                    wgs84_length_m(pts)
+                } else {
+                    body.length(geodesic_length_m(pts))
+                }
             };
             // Perimeter and area in the map body's measurement model.
             #[expect(clippy::disallowed_methods, reason = "another body measures on its sphere, scaled by `Body`")]
             let measure_ring = |ring: &[Coord]| {
-                if body.is_earth() {
+                if engineering {
+                    let g = rustgis_engine::data::Geometry::Polygon(vec![vec![on_plane(ring)]]);
+                    let measure = |m| g.planar_measure(m).unwrap_or(0.0);
+                    (measure(rustgis_engine::data::Measure::Perimeter), measure(rustgis_engine::data::Measure::Area))
+                } else if body.is_earth() {
                     wgs84_ring_perimeter_area_m2(ring)
                 } else {
                     (body.length(geodesic_ring_perimeter_m(ring)), body.area(geodesic_ring_area_m2(ring)))
@@ -4816,7 +4832,7 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
                     ring.push(f);
                 }
                 let (perimeter, area) = measure_ring(&ring);
-                if rustgis_engine::geom::ring_area_is_ambiguous(&ring) {
+                if !engineering && rustgis_engine::geom::ring_area_is_ambiguous(&ring) {
                     crate::i18n::fmt(
                         "Area cannot be measured: ring winds beyond one whole surface · Perimeter {perimeter}",
                         &[("perimeter", &crate::measure_units::distance(perimeter, app.ui.measurement_imperial))],

@@ -7442,6 +7442,9 @@ fn raster_crs_of(layer_crs: Option<Crs>, how: &str, name: &str, p: &Json, tool: 
 /// in degrees: a raster's cells are measured in a projected system's units.
 pub fn projected_crs(text: &str) -> Result<(Crs, Option<Note>), String> {
     let (crs, note) = crs_with_compatibility_note(text)?;
+    if crs == Crs::Engineering {
+        return Err("crs must be a georeferenced projected coordinate system; ENGINEERING is a local drawing's".into());
+    }
     if crs.is_geocentric() {
         return Err("crs must be a projected coordinate system, not a geocentric one (X, Y and Z from the Earth's centre)".into());
     }

@@ -2515,6 +2515,10 @@ fn legacy_crs(decl: &Json) -> std::result::Result<Option<(Crs, crate::raster::Tr
         return Err("only named coordinate systems are supported".into());
     }
     let name = decl.get("properties").and_then(|p| p.get("name")).and_then(Json::as_str).ok_or("it has no properties.name")?;
+    // A local engineering drawing in metres (#1971), as RustGIS writes it for plugins.
+    if name.trim().eq_ignore_ascii_case("ENGINEERING") {
+        return Ok(Some((Crs::Engineering, Crs::Engineering.transformer()?)));
+    }
     // Only the forms below, anchored (not any text holding "EPSG"), and no other text for
     // `Crs::parse`, which also takes WKT and PROJ strings (and registers a system for them).
     if name.len() > CRS_NAME_MAX || !is_epsg_or_crs84_name(name) {

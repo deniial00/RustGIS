@@ -479,6 +479,9 @@ fn layer_crs(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
 /// A system as `host.layers` names it: `EPSG:<code>`, else its WKT, else its PROJ definition, so a
 /// layer whose system is known is never given the `null` of a raster not yet read.
 fn crs_name(crs: rustgis_data::raster::Crs) -> String {
+    if crs == rustgis_data::raster::Crs::Engineering {
+        return "ENGINEERING".into();
+    }
     if crs.epsg() > 0 { format!("EPSG:{}", crs.epsg()) } else { rustgis_data::raster::wkt::to_wkt(crs).unwrap_or_else(|| crs.code()) }
 }
 
@@ -493,6 +496,7 @@ fn map_crs(m: &rustgis_map::Map) -> Result<rustgis_data::raster::Crs, String> {
     }
     match &m.projection {
         rustgis_map::Projection::Globe | rustgis_map::Projection::WebMercator => Ok(Crs::WebMercator),
+        rustgis_map::Projection::Engineering => Ok(Crs::Engineering),
         rustgis_map::Projection::Custom(code) => {
             let (_, label) = rustgis_map::projection::lookup(code)?;
             let epsg = label
@@ -521,6 +525,7 @@ fn asked_crs(m: &rustgis_map::Map, l: &rustgis_map::Layer, p: &Value) -> Result<
         "" => return Ok(None),
         "layer" => layer_crs(l).ok_or_else(|| format!("crs: {}'s coordinate system isn't known yet", l.name))?,
         "map" => map_crs(m).map_err(|e| format!("crs: {e}"))?,
+        "engineering" => Crs::Engineering,
         _ => {
             let digits = text.get(..5).filter(|p| p.eq_ignore_ascii_case("epsg:")).map_or(text, |_| text.get(5..).unwrap_or("").trim());
             match digits.parse::<u32>() {
@@ -534,6 +539,10 @@ fn asked_crs(m: &rustgis_map::Map, l: &rustgis_map::Layer, p: &Value) -> Result<
             }
         }
     };
+    // A local engineering drawing has no place in another system, nor another layer in its (#1971).
+    if let Some(e) = l.dataset.coord_crs().engineering_mismatch(crs) {
+        return Err(format!("crs: {}: {e}", l.name));
+    }
     Ok((crs != Crs::LonLat).then_some(crs))
 }
 
@@ -598,7 +607,11 @@ impl<'a> Bridge<'a> {
         if l.is_raster() {
             return Err(format!("{} is a raster layer", l.name));
         }
-        let target = asked_crs(self.s.map(), l, p)?;
+        let target = match asked_crs(self.s.map(), l, p)? {
+            // A local engineering drawing always answers in its own metres (#1971).
+            None if l.dataset.coord_crs() == rustgis_data::raster::Crs::Engineering => Some(rustgis_data::raster::Crs::Engineering),
+            t => t,
+        };
         let limit = uint(p, "limit").and_then(|n| usize::try_from(n).ok()).unwrap_or(usize::MAX);
         let rows: Vec<usize> = if b(p, "selected") == Some(true) { l.selection.clone() } else { (0..l.dataset.features.len()).collect() };
         // In longitude/latitude, which a response holds unless `crs` asks for another system,
@@ -641,7 +654,8 @@ impl<'a> Bridge<'a> {
         let mut member = None;
         if let Some(crs) = target {
             // Only a system `host.addLayer` can read back is named, so a round trip works.
-            if crs.epsg() == 0 {
+            let engineering = crs == rustgis_data::raster::Crs::Engineering;
+            if crs.epsg() == 0 && !engineering {
                 return Err(format!("crs: {} isn't a coordinate system RustGIS can name in GeoJSON; use an EPSG code", crs.label()));
             }
             if crs.is_geocentric() {
@@ -688,7 +702,8 @@ impl<'a> Bridge<'a> {
                     first.unwrap_or_default()
                 ));
             }
-            member = Some(json!({"type": "name", "properties": {"name": format!("EPSG:{}", crs.epsg())}}));
+            let name = if engineering { "ENGINEERING".to_string() } else { format!("EPSG:{}", crs.epsg()) };
+            member = Some(json!({"type": "name", "properties": {"name": name}}));
         }
         let mut gj = rustgis_data::io::to_geojson(&ds);
         if let (Some(m), Some(o)) = (member, gj.as_object_mut()) {
@@ -1536,6 +1551,27 @@ mod tests {
             assert_eq!(s.notices_since(mark).iter().filter(changed).count(), 1);
         }
         rustgis_plugins::unload("eng-rename");
+    }
+
+    /// A plugin's local engineering drawing (#1971) is added to a map of its own and read back in
+    /// its own metres, named ENGINEERING; asked for in another system, it is refused.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn engineering_layers_reach_plugins_in_their_own_metres() {
+        let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-engineering", &["edit"])).unwrap();
+        rustgis_plugins::load(pkg, "test").unwrap();
+        let plugin = rustgis_plugins::get("eng-engineering").unwrap();
+        let mut s = Session::new(crate::Project::default());
+        let fc = json!({"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "ENGINEERING"}},
+            "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "LineString", "coordinates": [[0, 0], [250.5, -40.25]]}}]});
+        Between { s: &mut s, plugin: plugin.clone() }.call("host.addLayer", &json!({"name": "Section", "geojson": fc})).unwrap();
+        assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
+        let back = Between { s: &mut s, plugin: plugin.clone() }.call("host.features", &json!({"layer": "Section"})).unwrap();
+        assert_eq!(back["crs"]["properties"]["name"], "ENGINEERING");
+        assert_eq!(back["features"][0]["geometry"]["coordinates"], json!([[0.0, 0.0], [250.5, -40.25]]));
+        let error = Between { s: &mut s, plugin }.call("host.features", &json!({"layer": "Section", "crs": "EPSG:4326"})).unwrap_err();
+        assert!(error.contains("local engineering system"), "{error}");
+        rustgis_plugins::unload("eng-engineering");
     }
 
     /// The declaration check sees a plugin's host call too (#2696): a command declared as not
