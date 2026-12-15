@@ -41,8 +41,11 @@ struct Geo {
     /// `false` for a TIFF with no GeoTIFF tags at all: `transform` is then a stand-in.
     referenced: bool,
     /// The name of the local (engineering) system the keys describe, as GDAL writes a `LOCAL_CS`:
-    /// a citation and no model type or projection, which can't be placed on the map.
+    /// a citation and no model type or projection. Read as a local engineering system (#1971) in
+    /// metres; in another unit it can't be placed on the map.
     local: Option<String>,
+    /// The linear unit of a local system (ProjLinearUnitsGeoKey: 9001 for metres), when it gives one.
+    local_unit: Option<u16>,
 }
 
 impl Geo {
@@ -133,7 +136,9 @@ pub(super) fn read_image_grid_with_pam<R: Read + Seek>(input: R, pam: Option<&su
             return Err(err("image grid requires a pixel transform from the GeoTIFF or its .aux.xml sidecar"));
         }
         // The system the shown raster was placed in when the file's own doesn't place it.
-        let crs = geo.crs.or(given).ok_or_else(|| match geo.unknown_epsg {
+        // A local system in metres, or of no unit, is a local engineering drawing, as shown (#1971).
+        let engineering = (geo.local.is_some() && geo.local_unit.is_none_or(|u| u == 9001)).then_some(Crs::Engineering);
+        let crs = geo.crs.or(given).or(engineering).ok_or_else(|| match geo.unknown_epsg {
             Some(code) => err(super::crs::unusable_epsg(code)),
             None => err(geo.custom_error.as_deref().unwrap_or("image grid requires a recognised embedded coordinate system")),
         })?;
@@ -383,6 +388,7 @@ fn geo_tags_with_keys<R: Read + Seek>(dec: &mut Decoder<R>, keys: &[u16], pam: O
         .flatten()
         .map(|t| t.trim().trim_end_matches('|').trim().to_string())
         .filter(|t| !t.is_empty());
+    let local_unit = local.as_ref().and(key(3076));
     Ok(Geo {
         transform,
         affine,
@@ -393,6 +399,7 @@ fn geo_tags_with_keys<R: Read + Seek>(dec: &mut Decoder<R>, keys: &[u16], pam: O
         custom_error,
         referenced,
         local,
+        local_unit,
     })
 }
 
@@ -465,7 +472,12 @@ impl Geo {
     /// Why the file's coordinate system doesn't place it, without a way out.
     fn why_unplaced(&self) -> String {
         match (&self.local, &self.custom_error, self.unknown_epsg) {
-            (Some(name), _, _) => format!("it names a local coordinate system (LOCAL_CS \"{name}\") that can't be placed on the map"),
+            (Some(name), _, _) if self.local_unit.is_none_or(|u| u == 9001) => {
+                format!("it names a local coordinate system (LOCAL_CS \"{name}\")")
+            }
+            (Some(name), _, _) => {
+                format!("it names a local coordinate system (LOCAL_CS \"{name}\") in a unit other than metres, which RustGIS doesn't read")
+            }
             (None, Some(e), _) => {
                 format!("its own coordinate system can't be read ({})", e.strip_prefix("GeoTIFF: ").unwrap_or(e))
             }
@@ -514,6 +526,7 @@ impl Geo {
             custom_error: None,
             referenced: false,
             local: None,
+            local_unit: None,
         }
     }
 }
@@ -539,6 +552,10 @@ pub(crate) fn cog_geo<R: Read + Seek>(dec: &mut Decoder<R>, pam: Option<&super::
     let crs = match geo.crs {
         Some(c) => c,
         None if geo.geographic_model => Crs::LonLat,
+        // A local engineering drawing in metres (#1971); without a unit, read whole, which says
+        // it is taken for metres.
+        None if geo.local.is_some() && geo.local_unit == Some(9001) => Crs::Engineering,
+        None if geo.local.is_some() && geo.local_unit.is_none() => return Ok(None),
         None => match geo.unknown_epsg {
             Some(code) => return Err(err(super::crs::unusable_epsg(code))),
             None => return Err(geo.unplaced()),
@@ -2771,6 +2788,19 @@ fn read_image(
             placed_by_given = true;
             chosen
         }
+        // A local system in metres, or of no unit, is a local engineering drawing (#1971).
+        (None, _) if geo.local.is_some() && geo.local_unit.is_none_or(|u| u == 9001) => {
+            if geo.local_unit.is_none() {
+                let name = geo.local.as_deref().unwrap_or_default();
+                assumed = Some(Note::loss(
+                    crate::loss::LossCode::AssumedEngineeringCrs,
+                    format!(
+                        "it names a local coordinate system (LOCAL_CS \"{name}\") without a unit: read as a local engineering system in metres"
+                    ),
+                ));
+            }
+            Crs::Engineering
+        }
         (None, asked) => {
             let asked = match asked {
                 Some(Asked::Service(c)) => Some(c),
@@ -2882,11 +2912,13 @@ pub(super) struct GeoKeys {
 }
 
 pub(super) fn geo_keys(r: &Raster) -> Result<GeoKeys> {
+    // A local engineering system (#1971) as GDAL writes a `LOCAL_CS`: its name as the citation,
+    // in metres, with no model type or projection.
     if r.crs == Crs::Engineering {
-        return Err(err(
-            "a local engineering system can't be written to a GeoTIFF; Export Map (share.exportMap) writes what the map shows of it as an image"
-                .to_string(),
-        ));
+        const ASCII: &str = "Engineering|";
+        let keys = vec![1, 1, 0, 3, 1025, 0, 1, 1, 1026, 34737, ASCII.len() as u16, 0, 3076, 0, 1, 9001];
+        let custom = CustomCrs { geokeys: keys.clone(), ascii: ASCII.into(), ..CustomCrs::default() };
+        return Ok(GeoKeys { keys, custom: Some(std::sync::Arc::new(custom)) });
     }
     let geographic = r.crs.is_geographic();
     // A file's own projection is written back as the keys it came in.
@@ -4025,21 +4057,56 @@ mod tests {
     }
 
     /// A 2 × 2 file placed as #4500's are, with no coordinate system (`keys` `None`), or with the
-    /// GeoKeys and citation GDAL writes for `LOCAL_CS["Drawing", …]`.
+    /// GeoKeys and citation GDAL writes for `LOCAL_CS["Drawing", …]` in feet, which can't be placed.
     fn issue_4500_tiff(local: bool) -> Vec<u8> {
+        local_tiff(local.then_some(Some(9002)))
+    }
+
+    /// [`issue_4500_tiff`]'s file with no coordinate system (`None`), or a `LOCAL_CS["Drawing", …]`
+    /// in the linear unit given (9001 for metres, 9002 for feet), or none (`Some(None)`).
+    fn local_tiff(local: Option<Option<u16>>) -> Vec<u8> {
         use tiff::encoder::{TiffEncoder, colortype};
         let mut out = std::io::Cursor::new(Vec::new());
         let mut enc = TiffEncoder::new(&mut out).unwrap_or_else(|e| panic!("{e}"));
         let mut img = enc.new_image::<colortype::Gray8>(2, 2).unwrap_or_else(|e| panic!("{e}"));
         img.encoder().write_tag(Tag::ModelPixelScaleTag, &[0.64, 0.64, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
         img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, 23_500.0, 269_500.0, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
-        if local {
-            let keys: [u16; 16] = [1, 1, 0, 3, 1025, 0, 1, 1, 1026, 34737, 8, 0, 3076, 0, 1, 9001];
+        if let Some(unit) = local {
+            let mut keys: Vec<u16> = vec![1, 1, 0, 2, 1025, 0, 1, 1, 1026, 34737, 8, 0];
+            if let Some(unit) = unit {
+                keys[3] = 3;
+                keys.extend([3076, 0, 1, unit]);
+            }
             img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap_or_else(|e| panic!("{e}"));
             img.encoder().write_tag(Tag::GeoAsciiParamsTag, "Drawing|").unwrap_or_else(|e| panic!("{e}"));
         }
         img.write_data(&[1u8, 2, 3, 4]).unwrap_or_else(|e| panic!("{e}"));
         out.into_inner()
+    }
+
+    /// A `LOCAL_CS` in metres is a local engineering drawing (#1971), read as one with nothing to
+    /// say; one with no unit too, which is said; written, it is read back as it was.
+    #[test]
+    fn an_engineering_local_cs_is_read_and_written_in_metres() {
+        let metres = read_4500(&local_tiff(Some(Some(9001))), None).unwrap();
+        assert_eq!((metres.crs, metres.transform.origin_x, metres.transform.origin_y), (Crs::Engineering, 23_500.0, 269_500.0));
+        assert!(metres.lost.is_empty() && !metres.crs_assumed, "{:?}", metres.lost);
+        let unitless = read_4500(&local_tiff(Some(None)), None).unwrap();
+        assert_eq!(unitless.crs, Crs::Engineering);
+        let codes: Vec<_> = unitless.lost.iter().map(|n| n.loss).collect();
+        assert_eq!(codes, [Some(LossCode::AssumedEngineeringCrs)], "{:?}", unitless.lost);
+        let grid = read_image_grid(std::io::Cursor::new(local_tiff(Some(Some(9001))))).unwrap();
+        assert_eq!(grid.crs(), Crs::Engineering);
+        let back = read_4500(&write(&metres, 0).unwrap(), None).unwrap();
+        assert_eq!((back.crs, back.transform.origin_x, back.transform.origin_y), (Crs::Engineering, 23_500.0, 269_500.0));
+        assert!(back.lost.is_empty(), "{:?}", back.lost);
+        // Written as a cloud-optimised GeoTIFF, it is read in place in the same system.
+        let cog = super::super::cogwrite::write(&metres, 0).unwrap();
+        match super::super::cog::layout(&Sparse::default().with_len(cog.len() as u64).with(0, cog)).unwrap() {
+            super::super::cog::Parse::Done(l) => assert_eq!(l.crs, Crs::Engineering),
+            super::super::cog::Parse::NotTiled(why) => panic!("{why}"),
+            super::super::cog::Parse::Need(a, b) => panic!("asks for {a}..{b}"),
+        }
     }
 
     fn read_4500(bytes: &[u8], asked: Option<Asked>) -> Result<Raster> {
@@ -4058,7 +4125,7 @@ mod tests {
         let local = read_4500(&issue_4500_tiff(true), None).unwrap_err().to_string();
         assert_eq!(
             local,
-            "it names a local coordinate system (LOCAL_CS \"Drawing\") that can't be placed on the map: give \"crs\" (such as EPSG:32633) or open it with \"as\": \"scan\""
+            "it names a local coordinate system (LOCAL_CS \"Drawing\") in a unit other than metres, which RustGIS doesn't read: give \"crs\" (such as EPSG:32633) or open it with \"as\": \"scan\""
         );
     }
 
