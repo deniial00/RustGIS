@@ -2882,6 +2882,9 @@ pub(super) struct GeoKeys {
 }
 
 pub(super) fn geo_keys(r: &Raster) -> Result<GeoKeys> {
+    if r.crs == Crs::Engineering {
+        return Err(err("a local engineering system can't be written to a GeoTIFF; export it as a GeoPackage raster or a PNG".to_string()));
+    }
     let geographic = r.crs.is_geographic();
     // A file's own projection is written back as the keys it came in.
     let custom = r.crs.custom_def().map(|d| {

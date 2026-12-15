@@ -108,6 +108,9 @@ pub fn commands() -> Vec<C> {
             } else {
                 with_preset_params(&ps(p, "type").map_or_else(|| m.projection.code(), str::to_string), given)?
             };
+            if let Some(why) = projection_refused(m, &next) {
+                return Err(why);
+            }
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
             // Frames on this map now centred where its projection can't show the centre (a pole
@@ -122,9 +125,13 @@ pub fn commands() -> Vec<C> {
             Ok(out)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
-        .params(r#"{"type"?: "mercator"|"globe"|preset id (with parameters: "robinson +lon_0=150")|"EPSG:<code>"|"ESRI:<code>" (toggles the globe when omitted), "lon_0"?: degrees (a preset's central meridian), "lat_1"?, "lat_2"?: degrees (a conic preset's standard parallels; these apply to the map's own preset when type is omitted)}"#),
+        .params(r#"{"type"?: "mercator"|"globe"|"engineering" (a local engineering drawing's plane, in metres, with no basemap)|preset id (with parameters: "robinson +lon_0=150")|"EPSG:<code>"|"ESRI:<code>" (toggles the globe when omitted), "lon_0"?: degrees (a preset's central meridian), "lat_1"?, "lat_2"?: degrees (a conic preset's standard parallels; these apply to the map's own preset when type is omitted)}"#),
         C::new("map.projections", "Projections", "View › View", |_, _| {
-            let mut v = vec![json!({"id": "mercator", "label": "Web Mercator"}), json!({"id": "globe", "label": "Globe"})];
+            let mut v = vec![
+                json!({"id": "mercator", "label": "Web Mercator"}),
+                json!({"id": "globe", "label": "Globe"}),
+                json!({"id": "engineering", "label": "Engineering (local metres)"}),
+            ];
             v.extend(rustgis_map::projection::PRESETS.iter().map(|(id, label, _)| json!({"id": id, "label": label})));
             Ok(Value::Array(v))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -1641,7 +1648,14 @@ fn import_bookmarks(s: &mut Session, p: &Value) -> CmdResult {
 
 fn new_map(s: &mut Session, p: &Value) -> CmdResult {
     let base = super::ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Map").to_string();
-    let mut name = base.clone();
+    let name = add_map(s, &base);
+    Ok(json!({"name": name}))
+}
+
+/// Adds a map named `base` (or `base2`, `base3`… when taken) and makes it the active one, as New
+/// Map does: the basemap new maps get, drawn in the project's coordinate system. Its name.
+pub(crate) fn add_map(s: &mut Session, base: &str) -> String {
+    let mut name = base.to_string();
     let mut i = 1;
     while s.project.maps.iter().any(|m| m.name.eq_ignore_ascii_case(&name)) {
         i += 1;
@@ -1670,7 +1684,88 @@ fn new_map(s: &mut Session, p: &Value) -> CmdResult {
     s.project.active_map = s.project.maps.len() - 1;
     s.active_layer = None;
     s.table_layer = None;
-    Ok(json!({"name": name}))
+    name
+}
+
+/// The system a layer's coordinates are in, when it has a place to be drawn: a vector layer with
+/// geometry, or a georeferenced raster.
+fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
+    match &l.raster {
+        Some(r) => r.data.as_ref().filter(|d| d.georeferenced).map(|d| d.crs),
+        None => (l.dataset.geometry_type != rustgis_data::GeometryType::None).then(|| l.dataset.coord_crs()),
+    }
+}
+
+/// Whether `map` holds a layer in a local engineering system, and whether it holds one with a
+/// place on the globe (#1971).
+fn engineering_and_georeferenced(map: &Map) -> (bool, bool) {
+    map.layers
+        .iter()
+        .filter_map(layer_system)
+        .fold((false, false), |(e, g), crs| if crs == rustgis_data::raster::Crs::Engineering { (true, g) } else { (e, true) })
+}
+
+/// Why `map` can't be drawn in `next`: a local engineering drawing is shown only on its own map,
+/// and that map shows nothing with a place on the globe (#1971).
+fn projection_refused(map: &Map, next: &Projection) -> Option<String> {
+    let (engineering, georeferenced) = engineering_and_georeferenced(map);
+    let to_engineering = *next == Projection::Engineering;
+    if to_engineering && georeferenced {
+        return Some(format!(
+            "map '{}' holds layers with a place on the globe, and an engineering map shows only local engineering drawings: add the drawing to a new map",
+            map.name
+        ));
+    }
+    (!to_engineering && engineering).then(|| {
+        format!(
+            "map '{}' holds a local engineering drawing, with no place on the globe, which only the engineering projection shows",
+            map.name
+        )
+    })
+}
+
+/// Readies the active map for a layer in `system` named `name` (#1971): a layer in a local
+/// engineering system and a georeferenced one never share a map. An empty map takes the layer's
+/// kind; one holding the other kind is left for a new map. Whether the map changed, so the
+/// caller frames the layer.
+pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs, name: &str) -> bool {
+    let engineering = system == rustgis_data::raster::Crs::Engineering;
+    if engineering == (s.map().projection == Projection::Engineering) {
+        return false;
+    }
+    let switch = |s: &mut Session| {
+        let m = s.map_mut();
+        if engineering {
+            m.set_projection(Projection::Engineering);
+            m.basemap = Basemap::Blank;
+            // A web basemap's tiles are places on the globe (a map readied for a drawing holds no
+            // overlay: `map_is_empty`).
+            m.tiles.clear();
+        } else {
+            m.set_projection(Projection::WebMercator);
+            m.basemap = Basemap::Paper;
+        }
+    };
+    if super::map_is_empty(s) {
+        switch(s);
+        if engineering {
+            let map = s.map().name.clone();
+            s.notify(format!("Map '{map}' shows {name}, a local engineering drawing: no basemap, coordinates in metres"), false);
+        }
+        return true;
+    }
+    let old = s.map().name.clone();
+    let map = add_map(s, name);
+    switch(s);
+    s.notify(
+        if engineering {
+            format!("{name} is a local engineering drawing, with no place on the globe, so it was added to a new map, '{map}'")
+        } else {
+            format!("{name} has a place on the globe, so it was added to a new map, '{map}', apart from the engineering drawing in '{old}'")
+        },
+        false,
+    );
+    true
 }
 
 /// The map projection for a coordinate system, or why a map can't be drawn in it: a map is
@@ -1678,6 +1773,7 @@ fn new_map(s: &mut Session, p: &Value) -> CmdResult {
 pub fn map_projection_for(crs: rustgis_data::raster::Crs) -> Result<Projection, String> {
     use rustgis_data::raster::Crs;
     match crs {
+        Crs::Engineering => Ok(Projection::Engineering),
         Crs::WebMercator => Ok(Projection::WebMercator),
         c if c.is_geographic() => {
             Err(format!("the project's coordinate system, {}, is in degrees, and a map is drawn in a projected one", c.label()))

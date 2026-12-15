@@ -226,6 +226,8 @@ impl DataError {
 }
 
 #[cfg(test)]
+mod engineering_tests;
+#[cfg(test)]
 mod unplaced_out_tests;
 
 #[cfg(test)]
@@ -836,10 +838,11 @@ fn held_in_lonlat() -> raster::Crs {
 }
 
 impl Dataset {
-    /// Whether saving this dataset serializes a [`raster::Crs`] requiring `crs-wkt`
-    /// (`raster::Crs::needs_wkt`); windowed datasets omit `held_in` when serialized.
-    /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
-    pub fn needs_wkt(&self) -> bool {
+    /// Whether saving this dataset serializes a [`raster::Crs`] for which `pred` holds (such as
+    /// [`raster::Crs::needs_wkt`], one requiring `crs-wkt`); windowed datasets omit `held_in`
+    /// when serialized. Exhaustively destructured so any new `Crs`-bearing field forces an
+    /// explicit decision.
+    pub fn any_saved_crs(&self, pred: impl Fn(raster::Crs) -> bool + Copy) -> bool {
         let Self {
             name: _,
             geometry_type: _,
@@ -855,7 +858,7 @@ impl Dataset {
             crs_block: _,
             shown_in: _,
         } = self;
-        crs.is_some_and(raster::Crs::needs_wkt) || (!*windowed && held_in.needs_wkt())
+        crs.is_some_and(pred) || (!*windowed && pred(*held_in))
     }
 
     /// The coordinate system its geometry is in ([`Dataset::held_in`]): the system a file was read
@@ -1431,10 +1434,21 @@ fn web_mercator_said(beyond: &[(&str, Option<usize>)], target: &str) -> Option<l
     Some(if counted.is_empty() { loss::Note::plain(text) } else { loss::Note::loss(loss::LossCode::ChangedPosition, text) })
 }
 
-/// Why exporting `ds` in `crs` would write other data than the layer's: a layer on another body
-/// projected onto another ellipsoid ([`raster::planetary::export_error`]). `None` when the export
-/// writes its numbers, which [`export_notes`] says when they go under another system's name.
+/// Why exporting `ds` in `crs` would write other data than the layer's: a local engineering
+/// drawing written in a georeferenced system or the other way round
+/// ([`raster::Crs::engineering_mismatch`]), or a layer on another body projected onto another
+/// ellipsoid ([`raster::planetary::export_error`]). `None` when the export writes its numbers,
+/// which [`export_notes`] says when they go under another system's name.
 pub fn export_error(ds: &Dataset, crs: raster::Crs) -> Option<String> {
+    let from = ds.crs.unwrap_or(raster::Crs::LonLat);
+    if let Some(e) = from.engineering_mismatch(crs) {
+        let keep = if from == raster::Crs::Engineering {
+            "; export it as GeoPackage, Shapefile, FlatGeobuf or CSV, which keep its own coordinates"
+        } else {
+            ""
+        };
+        return Some(format!("{}: {e}{keep}", ds.name));
+    }
     ds.crs.and_then(|from| raster::planetary::export_error(from, crs)).map(|e| format!("{}: {e}", ds.name))
 }
 
@@ -1697,8 +1711,12 @@ impl Dataset {
 
     /// `m` of one of its geometries on the WGS 84 ellipsoid, measured in longitude/latitude
     /// ([`Geometry::wgs84_measure`]) from its own coordinates; refused as
-    /// [`Dataset::geometry_to_lonlat`] refuses.
+    /// [`Dataset::geometry_to_lonlat`] refuses. A local engineering drawing, with no place on the
+    /// globe, is measured on its own plane, in metres ([`Geometry::planar_measure`]).
     pub fn wgs84_measure(&self, g: &Geometry, m: Measure) -> std::result::Result<Option<f64>, String> {
+        if self.coord_crs() == raster::Crs::Engineering {
+            return Ok(g.planar_measure(m));
+        }
         Ok(Self::geometry_to_lonlat_by(&self.lonlat_conversion()?, g)?.wgs84_measure(m))
     }
 

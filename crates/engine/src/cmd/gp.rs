@@ -2668,6 +2668,7 @@ fn work_inputs(
     };
     let work = work_system(map, spec, params, full);
     let mut unread = attributes_only(map, tables, spec, params);
+    refuse_engineering_mix(map, spec, params, full, work, &unread)?;
     if work != Crs::LonLat {
         match inputs_in(map, tables, spec, params, full, work, &unread, left_out_whole) {
             Ok((converted, said)) => {
@@ -2697,6 +2698,78 @@ fn work_inputs(
     full.extend(converted);
     say(said);
     Ok((Crs::LonLat, unread))
+}
+
+/// Refuses a built-in tool's run that would take a local engineering drawing for a place on the
+/// globe (#1971): one combining it with a georeferenced input, or one working on the globe (in
+/// longitude/latitude, or measuring on the WGS 84 ellipsoid). A plugin's tool is given it in its
+/// own metres instead (`rustgis_plugins::tools`). Inputs read for their attributes alone
+/// (`unread`) don't count.
+fn refuse_engineering_mix(
+    map: &rustgis_map::Map,
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+    full: &std::collections::HashMap<String, Dataset>,
+    work: Crs,
+    unread: &std::collections::HashSet<String>,
+) -> Result<(), String> {
+    use rustgis_analysis::ParamKind as K;
+    let Some(spec) = spec.filter(|t| rustgis_plugins::split_id(t.id).is_none()) else { return Ok(()) };
+    // The first engineering input, whether one is a vector layer, and the first georeferenced one.
+    let (mut engineering, mut vector, mut georeferenced) = (None::<&str>, false, None::<&str>);
+    for p in spec.params {
+        let raster = matches!(p.kind, K::RasterLayer | K::RasterLayers);
+        if !raster && !matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers) {
+            continue;
+        }
+        let aliases = rustgis_analysis::param_aliases(spec, p.name);
+        let keys: &[&str] = if aliases.is_empty() { std::slice::from_ref(&p.name) } else { aliases };
+        for value in keys.iter().filter_map(|k| params.get(*k)) {
+            let names = match p.kind {
+                K::VectorLayers | K::RasterLayers => rustgis_analysis::layer_list(value).unwrap_or_default(),
+                _ => value.as_str().into_iter().collect(),
+            };
+            for name in names {
+                if unread.contains(&name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let system = if raster {
+                    map.layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.as_ref()).filter(|d| d.georeferenced).map(|d| d.crs)
+                } else {
+                    full.get(name)
+                        .or_else(|| full.get(&name.to_ascii_lowercase()))
+                        .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset))
+                        .filter(|ds| ds.geometry_type != rustgis_data::GeometryType::None)
+                        .map(Dataset::coord_crs)
+                };
+                match system {
+                    Some(Crs::Engineering) => {
+                        engineering.get_or_insert(name);
+                        vector |= !raster;
+                    }
+                    Some(_) => {
+                        georeferenced.get_or_insert(name);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    let Some(eng) = engineering else { return Ok(()) };
+    if let Some(other) = georeferenced {
+        return Err(format!(
+            "{}: {eng} is a local engineering drawing, with no place on the globe, and {other} is georeferenced: a tool can't combine them",
+            spec.name
+        ));
+    }
+    if vector && (work == Crs::LonLat || spec.measures_on_the_ground()) {
+        let tail = if spec.id == "calculateGeometry" { "; the attribute table's Calculate Geometry measures it in metres" } else { "" };
+        return Err(format!(
+            "{} works on the globe, where {eng}, a local engineering drawing, has no place; tools that work in a layer's own plane (such as Clip, Buffer, Dissolve and Near) take it{tail}",
+            spec.name
+        ));
+    }
+    Ok(())
 }
 
 /// Copies of the layers a tool reads converted into `work`, by lowercase name: those read whole
@@ -2733,6 +2806,11 @@ fn inputs_in(
     // rather than the run refused.
     let mut unplaced: Vec<(String, usize)> = Vec::new();
     let mut convert = |ds: &'_ Dataset| -> Result<Option<Dataset>, String> {
+        // A local engineering drawing is never converted (#1971): reached only for a run on
+        // engineering inputs alone, or a plugin's tool ([`refuse_engineering_mix`]).
+        if ds.coord_crs() == Crs::Engineering {
+            return Ok(None);
+        }
         if work != Crs::LonLat {
             return Ok(match ds.in_crs(work)? {
                 std::borrow::Cow::Owned(c) => Some(c),

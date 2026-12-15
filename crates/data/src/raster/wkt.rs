@@ -268,7 +268,29 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
     // As the parser reads it: without a byte order mark (a `.prj` saved on Windows) or the space
     // around it, which terrio-crs doesn't take and the kept WKT doesn't need.
     let text = text.trim_start_matches('\u{feff}').trim();
+    if let Ok(root) = parse(text)
+        && ["LOCAL_CS", "ENGCRS", "ENGINEERINGCRS"].iter().any(|n| root.name.eq_ignore_ascii_case(n))
+    {
+        return engineering(&root);
+    }
     read_tree(&tree(text)?, None, text)
+}
+
+/// A local engineering system (`LOCAL_CS`, WKT2's `ENGCRS`) as [`Crs::Engineering`] (#1971): in
+/// metres, or with no unit, which is read as metres and said. Another unit is refused.
+fn engineering(root: &Node) -> Result<(Crs, Option<Note>), String> {
+    let (kind, name) = (clip(&root.name.to_ascii_uppercase()), clip(root.title()));
+    let Some(unit) = cs_unit(root, &["UNIT", "LENGTHUNIT"]) else {
+        let said = format!("{kind} \"{name}\" gives no unit: read as a local engineering system in metres");
+        return Ok((Crs::Engineering, Some(Note::loss(LossCode::AssumedEngineeringCrs, said))));
+    };
+    match factor(Some(unit)) {
+        Some(f) if (f - 1.0).abs() <= 1e-9 => Ok((Crs::Engineering, None)),
+        _ => Err(format!(
+            "{kind} \"{name}\" is a local engineering system in {}; RustGIS reads local engineering systems in metres only",
+            clip(unit.title())
+        )),
+    }
 }
 
 /// Whether WKT `text` is read in place of the EPSG `code` RustGIS knows that comes with it (a
@@ -2558,6 +2580,10 @@ fn earth(geog: Option<&Node>) -> String {
 /// WGS 84 longitude/latitude.
 const WGS84_GEOGCS: &str = r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AXIS["Longitude",EAST],AXIS["Latitude",NORTH],AUTHORITY["EPSG","4326"]]"#;
 
+/// [`Crs::Engineering`] as WKT1: a local system in metres, X east and Y north.
+pub(crate) const ENGINEERING_WKT: &str =
+    r#"LOCAL_CS["Engineering (local metres)",LOCAL_DATUM["Local",32767],UNIT["metre",1],AXIS["X",EAST],AXIS["Y",NORTH]]"#;
+
 /// Web Mercator, as GDAL writes it.
 const WEB_MERCATOR: &str = r#"PROJCS["WGS 84 / Pseudo-Mercator",GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.0174532925199433,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]],PROJECTION["Mercator_1SP"],PARAMETER["central_meridian",0],PARAMETER["scale_factor",1],PARAMETER["false_easting",0],PARAMETER["false_northing",0],UNIT["metre",1,AUTHORITY["EPSG","9001"]],AXIS["Easting",EAST],AXIS["Northing",NORTH],EXTENSION["PROJ4","+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs"],AUTHORITY["EPSG","3857"]]"#;
 
@@ -2686,6 +2712,7 @@ pub fn to_wkt(crs: Crs) -> Option<String> {
     let (def, name, code) = match crs {
         Crs::LonLat => return Some(WGS84_GEOGCS.into()),
         Crs::WebMercator => return Some(WEB_MERCATOR.into()),
+        Crs::Engineering => return Some(ENGINEERING_WKT.into()),
         Crs::Epsg(c) => {
             if super::crs::catalog_has_own(c) {
                 if let Some(wkt) = strict(terrio_crs::SpatialRef::from_epsg(u32::from(c)).ok()) {

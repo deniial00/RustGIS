@@ -141,7 +141,13 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
             (None, Value::Float(0.0))
         } else {
             let g = Geometry::Line(dissolved.parts);
-            let len = match geodesic_line_length_m(&to, &g, &mut pace)? {
+            // A local engineering drawing (#1971) is measured on its own plane, in its metres.
+            let measured = if to.source() == rustgis_data::raster::Crs::Engineering {
+                g.planar_measure(rustgis_data::Measure::Length)
+            } else {
+                geodesic_line_length_m(&to, &g, &mut pace)?
+            };
+            let len = match measured {
                 Some(m) => Value::Float(m / 1e3),
                 None => {
                     unplaced += 1;
