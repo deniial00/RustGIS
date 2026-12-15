@@ -140,7 +140,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     let c = place(c);
     ui.set_min_width(240.0);
     crate::shapeconvert::menu(app, ui);
-    let format = app.map.coord_format;
+    let format = crate::coordreadout::on_map(app.map.coord_format, app.session.map());
     // A local engineering drawing has no place on the globe for web maps, directions or the quick
     // analysis that works on it (#1971).
     let engineering = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
