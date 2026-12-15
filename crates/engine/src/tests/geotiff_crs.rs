@@ -1,11 +1,13 @@
-//! A GeoTIFF whose own coordinate system can't place it (none, or a `LOCAL_CS`) opens with the
-//! `"crs"` given or as a scan, and is refused with the ways out otherwise (#4500).
+//! A GeoTIFF whose own coordinate system can't place it (none, or a `LOCAL_CS` in feet) opens with
+//! the `"crs"` given or as a scan, and is refused with the ways out otherwise (#4500). One in a
+//! `LOCAL_CS` in metres is a local engineering drawing, shown in a map of its own (#1971).
 use super::*;
 use rustgis_data::raster::Crs;
 
 /// A 2 × 2 byte TIFF placed as the issue's files are (0.64 m cells from 23500 / 269500), with no
-/// coordinate system, the GeoKeys and citation GDAL writes for `LOCAL_CS["Drawing", …]`, or
-/// EPSG:31255, written by hand as the engine has no TIFF writer of its own for such keys.
+/// coordinate system, the GeoKeys and citation GDAL writes for `LOCAL_CS["Drawing", …]` in feet or
+/// in metres, or EPSG:31255, written by hand as the engine has no TIFF writer of its own for such
+/// keys.
 fn tiff(system: System) -> Vec<u8> {
     // (tag, type, count, value bytes): 3 SHORT, 4 LONG, 2 ASCII, 12 DOUBLE.
     let short = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
@@ -27,8 +29,9 @@ fn tiff(system: System) -> Vec<u8> {
         // No GeoTIFF tags at all: not even a transform.
         System::Untagged => entries.retain(|(tag, ..)| *tag < 33550),
         System::None => {}
-        System::Local => {
-            let keys = [1, 1, 0, 3, 1025, 0, 1, 1, 1026, 34737, 8, 0, 3076, 0, 1, 9001];
+        System::Local | System::LocalMetres => {
+            let unit = if matches!(system, System::Local) { 9002 } else { 9001 };
+            let keys = [1, 1, 0, 3, 1025, 0, 1, 1, 1026, 34737, 8, 0, 3076, 0, 1, unit];
             entries.push((34735, 3, keys.len() as u32, short(&keys)));
             entries.push((34737, 2, 9, b"Drawing|\0".to_vec()));
         }
@@ -80,7 +83,10 @@ fn tiff(system: System) -> Vec<u8> {
 enum System {
     Untagged,
     None,
+    /// A `LOCAL_CS` in feet, which can't be placed.
     Local,
+    /// A `LOCAL_CS` in metres: a local engineering drawing.
+    LocalMetres,
     Mgi,
 }
 
@@ -114,7 +120,11 @@ fn shown(s: &Session) -> &rustgis_data::raster::Raster {
 fn a_tiff_whose_system_cant_place_it_is_refused_with_the_ways_out() {
     for (system, tag, what) in [
         (System::None, "nocrs", "it has a georeference but no coordinate system"),
-        (System::Local, "local", "it names a local coordinate system (LOCAL_CS \"Drawing\") that can't be placed on the map"),
+        (
+            System::Local,
+            "local",
+            "it names a local coordinate system (LOCAL_CS \"Drawing\") in a unit other than metres, which RustGIS doesn't read",
+        ),
     ] {
         let file = TiffFile::new(tag, system);
         let mut s = Session::new(Project::default());
@@ -125,6 +135,23 @@ fn a_tiff_whose_system_cant_place_it_is_refused_with_the_ways_out() {
         );
         assert!(s.map().layers.is_empty());
     }
+}
+
+/// A `LOCAL_CS` in metres is a local engineering drawing (#1971): shown in a map of its own, in
+/// its metres, with nothing assumed.
+#[test]
+fn an_engineering_tiff_is_shown_in_a_map_of_its_own() {
+    let file = TiffFile::new("engineering", System::LocalMetres);
+    let mut s = Session::new(Project::default());
+    s.run("project.sample", &json!({})).unwrap();
+    let maps = s.project.maps.len();
+    s.notices.clear();
+    s.run("layer.addData", &json!({"path": file.0})).unwrap();
+    assert_eq!(s.project.maps.len(), maps + 1);
+    assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
+    let r = shown(&s);
+    assert_eq!((r.crs, r.transform.origin_x, r.transform.origin_y, r.crs_assumed), (Crs::Engineering, 23_500.0, 269_500.0, false));
+    assert!(!s.notices.iter().any(|n| n.loss().is_some()), "{:?}", s.notices);
 }
 
 /// The `"crs"` given places a file with no system, or a local one, says so once with no loss code,
