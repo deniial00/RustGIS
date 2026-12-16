@@ -3640,7 +3640,7 @@ fn uses_engineering(map: &Map) -> bool {
 fn layer_raster_is_engineering(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| {
         r.data.as_ref().is_some_and(|d| d.crs == rustgis_data::raster::Crs::Engineering)
-            || r.crs.as_deref().is_some_and(|t| t.trim().eq_ignore_ascii_case("ENGINEERING"))
+            || r.crs.as_deref().is_some_and(rustgis_data::raster::Crs::names_engineering)
     })
 }
 

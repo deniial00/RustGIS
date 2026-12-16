@@ -4289,7 +4289,10 @@ pub fn to_geojson_text(ds: &Dataset) -> Result<String> {
 /// bytes at a time. The features are written as they are walked, so a sink that refuses a write
 /// ([`crate::capped::Limit::file`]) stops it there.
 pub fn write_geojson(ds: &Dataset, out: &mut (impl std::io::Write + ?Sized)) -> Result<()> {
-    write_geojson_of(ds, Walk::held(ds).rows(None), false, out)
+    // A local engineering drawing's coordinates, its own metres, are named so, as
+    // [`read_geojson`] reads them back (#1971).
+    let crs = (ds.coord_crs() == crate::raster::Crs::Engineering).then_some("ENGINEERING");
+    write_geojson_of(ds, Walk::held(ds).rows(None), false, crs, out)
 }
 
 /// [`write_geojson`] for the copy of `ds` in longitude/latitude
@@ -4309,18 +4312,20 @@ fn geojson_in_lonlat(ds: &Dataset, items: bool, out: &mut (impl std::io::Write +
     let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
     crate::progress::check()?;
     let tally = Cell::default();
-    write_geojson_of(ds, Walk::in_lonlat(ds, &to).rows(Some(&tally)), items, out)?;
+    write_geojson_of(ds, Walk::in_lonlat(ds, &to).rows(Some(&tally)), items, None, out)?;
     Ok(tally.get().unplaced)
 }
 
-/// `ds`'s collection of `rows`; with `items`, saying how many it returns.
+/// `ds`'s collection of `rows`; with `items`, saying how many it returns, and with `crs`, a legacy
+/// `crs` member naming that system.
 fn write_geojson_of<'a>(
     ds: &Dataset,
     rows: impl Iterator<Item = Row<'a>>,
     items: bool,
+    crs: Option<&str>,
     out: &mut (impl std::io::Write + ?Sized),
 ) -> Result<()> {
-    let mut writer = GeoJsonWriter::new(std::io::BufWriter::new(out), &ds.name, &ds.fields)?;
+    let mut writer = GeoJsonWriter::with_crs(std::io::BufWriter::new(out), &ds.name, crs, &ds.fields)?;
     for row in rows {
         writer.write_row(&row)?;
     }
@@ -4425,9 +4430,19 @@ pub(crate) struct GeoJsonWriter<'a, W: std::io::Write> {
 
 impl<'a, W: std::io::Write> GeoJsonWriter<'a, W> {
     /// Starts the collection named `name`, its features' attributes named by `fields`.
-    pub(crate) fn new(mut out: W, name: &str, fields: &'a [Field]) -> Result<Self> {
+    pub(crate) fn new(out: W, name: &str, fields: &'a [Field]) -> Result<Self> {
+        Self::with_crs(out, name, None, fields)
+    }
+
+    /// [`GeoJsonWriter::new`], with a legacy `crs` member naming `crs` when given.
+    fn with_crs(mut out: W, name: &str, crs: Option<&str>, fields: &'a [Field]) -> Result<Self> {
         out.write_all(br#"{"type":"FeatureCollection","name":"#)?;
         serde_json::to_writer(&mut out, name).map_err(|e| DataError::Format(e.to_string()))?;
+        if let Some(crs) = crs {
+            out.write_all(br#","crs":{"type":"name","properties":{"name":"#)?;
+            serde_json::to_writer(&mut out, crs).map_err(|e| DataError::Format(e.to_string()))?;
+            out.write_all(b"}}")?;
+        }
         out.write_all(br#","features":["#)?;
         Ok(GeoJsonWriter { out, names: geojson_names(fields), first: true })
     }

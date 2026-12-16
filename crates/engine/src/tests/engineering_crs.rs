@@ -148,20 +148,117 @@ fn tools_work_on_an_engineering_drawing_in_its_plane_only() {
     assert!(error.contains("can't combine them"), "{error}");
 }
 
-/// Dissolve's line lengths are the drawing's own metres, not the ellipsoid's.
+/// Dissolve's line lengths are the drawing's own metres, not the ellipsoid's: the dissolved
+/// line's, and the repeated piece's it says it dropped.
 #[test]
 fn dissolving_engineering_lines_measures_them_in_local_metres() {
     let mut s = Session::new(Project::default());
-    let lines = SECTION.replace(
-        r#""Polygon","coordinates":[[[0,5000000],[100,5000000],[100,5000100],[0,5000100],[0,5000000]]]"#,
-        r#""LineString","coordinates":[[0,5000000],[300,5000400]]"#,
+    let line = r#"{"type":"Feature","properties":{"n":1},"geometry":{"type":"LineString","coordinates":[[0,5000000],[300,5000400]]}}"#;
+    let lines = format!(
+        r#"{{"type":"FeatureCollection","crs":{{"type":"name","properties":{{"name":"ENGINEERING"}}}},"features":[{line},{line}]}}"#
     );
     add(&mut s, "Faults", &lines);
+    let mark = s.notice_mark();
     s.run("gp.run", &json!({"tool": "dissolve", "params": {"input": "Faults"}})).unwrap();
     let out = s.map().layers.iter().find(|l| l.name != "Faults").unwrap();
     assert_eq!(out.dataset.coord_crs(), Crs::Engineering);
     let km = out.dataset.value(0, out.dataset.field_index("length_km").unwrap()).as_f64().unwrap();
     assert!((km - 0.5).abs() < 1e-9, "{km}");
+    assert!(said_since(&s, mark).contains("dropped 0.500 km of repeated segments"), "{}", said_since(&s, mark));
+}
+
+/// A plugin's tool is given an engineering drawing in its own metres (#1971), and its result
+/// lands on the drawing's map.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_plugin_tool_takes_an_engineering_drawing() {
+    let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-engineering-tool", &[])).unwrap();
+    rustgis_plugins::load(pkg, "test").unwrap();
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let ran = s.run("gp.run", &json!({"tool": "plugin:eng-engineering-tool/m", "params": {"input": "Section"}}));
+    rustgis_plugins::unload("eng-engineering-tool");
+    ran.unwrap();
+    assert_eq!(s.map().layer_by_name("Made").unwrap().dataset.coord_crs(), Crs::Engineering);
+}
+
+/// Gridded in its own metres, an engineering drawing stays one: not gridded in degrees, nor
+/// written as web map tiles.
+#[test]
+fn an_engineering_grid_stays_off_the_globe() {
+    let mut s = Session::new(Project::default());
+    let wells = r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[
+        {"type":"Feature","properties":{"v":1},"geometry":{"type":"Point","coordinates":[0,5000000]}},
+        {"type":"Feature","properties":{"v":2},"geometry":{"type":"Point","coordinates":[100,5000100]}}]}"#;
+    add(&mut s, "Wells", wells);
+    let idw = json!({"tool": "idwInterpolation", "params": {"input": "Wells", "field": "v", "pixelSize": 10, "crs": "EPSG:4326"}});
+    assert!(s.run("gp.run", &idw).unwrap_err().contains("local engineering system"));
+    let dir = Dir::new("tiles");
+    let asc = dir.file("grid.asc");
+    std::fs::write(&asc, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2\n3 4\n").unwrap();
+    s.run("layer.addData", &json!({"path": asc, "crs": "ENGINEERING"})).unwrap();
+    let grid = s.map().layer_by_name("grid").unwrap();
+    assert_eq!(grid.raster.as_ref().unwrap().data.as_ref().unwrap().crs, Crs::Engineering);
+    let tiles =
+        json!({"tool": "rasterToPmtiles", "params": {"input": "grid", "minZoom": 0, "maxZoom": 2, "output": dir.file("grid.pmtiles")}});
+    assert!(s.run("gp.run", &tiles).unwrap_err().contains("no place on the globe"));
+}
+
+/// Copied, an engineering drawing's features are text in its own metres that pastes back where
+/// it was; they don't paste into a layer with a place on the globe.
+#[test]
+fn copied_engineering_features_keep_their_metres() {
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let id = s.map().layer_by_name("Section").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().selection = vec![0];
+    let text = s.run("edit.copy", &Value::Null).unwrap()["text"].as_str().unwrap().to_string();
+    let (back, _) = rustgis_data::io::read_geojson(&text, "Back").unwrap();
+    assert_eq!(back.coord_crs(), Crs::Engineering);
+    s.run("edit.paste", &json!({"layer": id, "text": text})).unwrap();
+    assert_eq!(s.map().layer(id).unwrap().dataset.features.len(), 2);
+    add(&mut s, "Places", PLACES);
+    let places = s.map().layer_by_name("Places").unwrap().id;
+    assert!(s.run("edit.paste", &json!({"layer": places, "text": text})).unwrap_err().contains("local engineering system"));
+    assert!(s.run("edit.paste", &json!({"layer": places})).unwrap_err().contains("local engineering system"));
+}
+
+/// Whichever way a layer arrives, a drawing and a layer with a place on the globe never share a
+/// map: a layer file, pasted layers, Define Projection, the globe view.
+#[test]
+fn every_way_onto_a_map_keeps_the_kinds_apart() {
+    let dir = Dir::new("ways");
+    let mut s = Session::new(Project::default());
+    s.run("project.sample", &json!({})).unwrap();
+    let world = s.project.active_map;
+    add(&mut s, "Section", SECTION);
+    let drawing = s.project.active_map;
+    assert!(s.run("map.viewMode", &json!({"mode": "global"})).unwrap_err().contains("local engineering drawing"));
+    // A layer file of the drawing, added on the world map, goes to a map of its own.
+    let file = dir.file("section.rgislyr");
+    s.run("layer.save", &json!({"layer": "Section", "path": file})).unwrap();
+    s.project.active_map = world;
+    let maps = s.project.maps.len();
+    s.run("layer.addLayerFile", &json!({"path": file})).unwrap();
+    assert_eq!((s.project.maps.len(), s.map().projection.clone()), (maps + 1, Projection::Engineering));
+    // Pasted onto the world map, refused; onto a new, empty map, the map becomes the drawing's.
+    s.project.active_map = drawing;
+    s.run("layer.copy", &json!({"layer": "Section"})).unwrap();
+    s.project.active_map = world;
+    assert!(s.run("layer.paste", &Value::Null).unwrap_err().contains("local engineering drawing"));
+    s.run("map.new", &json!({"name": "Empty"})).unwrap();
+    s.run("layer.paste", &Value::Null).unwrap();
+    assert_eq!(s.map().projection, Projection::Engineering);
+    // Given a place on the globe, the drawing alone on its map takes the map with it; among
+    // others it is refused.
+    s.run("layer.defineProjection", &json!({"layer": "Section", "crs": "EPSG:32633"})).unwrap();
+    assert_ne!(s.map().projection, Projection::Engineering);
+    s.project.active_map = world;
+    let error = s.run("layer.defineProjection", &json!({"layer": "Cities", "crs": "ENGINEERING"})).unwrap_err();
+    assert!(error.contains("of the other kind"), "{error}");
+    assert!(s.run("select.byRadius", &json!({"lon": 0, "lat": 0, "radius": 10})).is_ok());
+    s.project.active_map = drawing;
+    assert!(s.run("select.byRadius", &json!({"lon": 0, "lat": 0, "radius": 10})).unwrap_err().contains("Select by Location"));
 }
 
 #[test]

@@ -141,13 +141,7 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
             (None, Value::Float(0.0))
         } else {
             let g = Geometry::Line(dissolved.parts);
-            // A local engineering drawing (#1971) is measured on its own plane, in its metres.
-            let measured = if to.source() == rustgis_data::raster::Crs::Engineering {
-                g.planar_measure(rustgis_data::Measure::Length)
-            } else {
-                geodesic_line_length_m(&to, &g, &mut pace)?
-            };
-            let len = match measured {
+            let len = match geodesic_line_length_m(&to, &g, &mut pace)? {
                 Some(m) => Value::Float(m / 1e3),
                 None => {
                     unplaced += 1;
@@ -344,15 +338,19 @@ fn segments_collinear_overlap(a0: Coord, a1: Coord, b0: Coord, b1: Coord) -> Opt
 }
 
 /// Geodesic length in metres of a `Geometry::Line` on the WGS 84 ellipsoid, matching Calculate
-/// Geometry Attributes (each part's segments summed in order). `Ok(None)` if any vertex has no
-/// valid longitude/latitude. Converts a vertex at a time, so no copy of the geometry is made, and
-/// looks at Cancel between chunks of segments.
+/// Geometry Attributes (each part's segments summed in order); a local engineering drawing's
+/// (#1971) on its own plane, in its metres. `Ok(None)` if any vertex has no valid
+/// longitude/latitude. Converts a vertex at a time, so no copy of the geometry is made, and looks
+/// at Cancel between chunks of segments.
 fn geodesic_line_length_m(
     to: &rustgis_data::raster::Reprojection,
     g: &Geometry,
     pace: &mut crate::control::Pace,
 ) -> Result<Option<f64>, String> {
     use geo::{Geodesic, Length};
+    if to.source() == rustgis_data::raster::Crs::Engineering {
+        return Ok(g.planar_measure(rustgis_data::Measure::Length));
+    }
     let Geometry::Line(parts) = g else { return Ok(Some(0.0)) };
     let place = |c: Coord| if to.is_identity() { Some(c) } else { to.point(c) }.filter(|c| c.is_finite() && c.y.abs() <= 90.0);
     let mut total = 0.0f64;
@@ -375,9 +373,13 @@ fn geodesic_line_length_m(
 }
 
 /// Geodesic length in metres of one segment `(a, b)` on the WGS 84 ellipsoid, matching Calculate
-/// Geometry Attributes. Returns `None` if either endpoint has no valid longitude/latitude.
+/// Geometry Attributes; a local engineering drawing's (#1971) on its own plane. Returns `None` if
+/// either endpoint has no valid longitude/latitude (or isn't finite, on the plane).
 fn geodesic_segment_length_m(to: &rustgis_data::raster::Reprojection, a: Coord, b: Coord) -> Option<f64> {
     use geo::{Geodesic, Length};
+    if to.source() == rustgis_data::raster::Crs::Engineering {
+        return (a.is_finite() && b.is_finite()).then(|| (b.x - a.x).hypot(b.y - a.y));
+    }
     let la = if to.is_identity() { Some(a) } else { to.point(a) }.filter(|c| c.is_finite() && c.y.abs() <= 90.0)?;
     let lb = if to.is_identity() { Some(b) } else { to.point(b) }.filter(|c| c.is_finite() && c.y.abs() <= 90.0)?;
     Some(Geodesic.length(&lonlat_line(&[la, lb])))

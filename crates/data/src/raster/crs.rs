@@ -634,6 +634,14 @@ impl Crs {
         }
     }
 
+    /// Whether `text`, a system given as text, is one [`Crs::parse`] reads as [`Crs::Engineering`]:
+    /// `ENGINEERING`, or a local engineering system's WKT in metres or of no unit. Reads nothing
+    /// else and registers nothing.
+    pub fn names_engineering(text: &str) -> bool {
+        let t = text.trim();
+        if t.contains('[') { super::wkt::names_engineering(t) } else { squash(t) == "ENGINEERING" }
+    }
+
     /// Why coordinates can't be converted between `self` and `other`: one is a local engineering
     /// system, with no place on the globe, and the other isn't. `None` when both or neither are.
     pub fn engineering_mismatch(self, other: Crs) -> Option<String> {

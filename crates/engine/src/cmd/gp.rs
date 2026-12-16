@@ -2836,7 +2836,9 @@ fn works_in(crs: Crs) -> bool {
 }
 
 /// The system a run works in: its first input's own ([`Dataset::coord_crs`]) when the tool works
-/// in it and it is one tools work in ([`works_in`]), else longitude/latitude.
+/// in it and it is one tools work in ([`works_in`]), and a plugin's tool's when it is a local
+/// engineering drawing, which the plugin is given in its own metres (#1971); else
+/// longitude/latitude.
 fn work_system(
     map: &rustgis_map::Map,
     spec: Option<&rustgis_analysis::ToolSpec>,
@@ -2844,7 +2846,8 @@ fn work_system(
     full: &std::collections::HashMap<String, Dataset>,
 ) -> Crs {
     use rustgis_analysis::ParamKind as K;
-    let Some(spec) = spec.filter(|t| t.works_in_own_system()) else { return Crs::LonLat };
+    let plugin = spec.is_some_and(|t| rustgis_plugins::split_id(t.id).is_some());
+    let Some(spec) = spec.filter(|t| t.works_in_own_system() || plugin) else { return Crs::LonLat };
     // The tool's first layer parameter, under its name or one of the names it also accepts
     // (Join Field's `input`), taken as the tool takes it: the first that isn't blank. A table
     // given by its number (read unconverted, [`Inputs::table`]) or by name leaves the run in
@@ -2869,7 +2872,7 @@ fn work_system(
         .or_else(|| full.get(&first.to_ascii_lowercase()))
         .or_else(|| map.layer_by_name(first).filter(|l| !l.is_raster()).map(|l| &l.dataset))
         .map(Dataset::coord_crs)
-        .filter(|c| works_in(*c))
+        .filter(|c| works_in(*c) && (!plugin || *c == Crs::Engineering))
         .unwrap_or(Crs::LonLat)
 }
 
@@ -2949,6 +2952,9 @@ fn work_inputs(
                 say(said);
                 return Ok((work, unread));
             }
+            // A local engineering drawing has no place in longitude/latitude to fall back on: an
+            // input it can't take is the run's error (#1971).
+            Err(e) if work == Crs::Engineering => return Err(e),
             Err(e) => {
                 // A Cancel isn't a place that can't be held.
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;

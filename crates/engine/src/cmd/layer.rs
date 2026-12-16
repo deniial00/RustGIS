@@ -6803,6 +6803,24 @@ fn define_projection(s: &mut Session, p: &Value) -> CmdResult {
         );
     }
     let ds = rustgis_data::io::define_projection(&l.dataset, crs).map_err(|e| e.to_string())?;
+    // Across the line between a local engineering drawing and the globe (#1971), the layer alone
+    // on its map takes the map with it; among others it would share the map with the other kind.
+    let engineering = ds.coord_crs() == rustgis_data::raster::Crs::Engineering;
+    let m = s.map();
+    let crossing =
+        ds.geometry_type != rustgis_data::GeometryType::None && engineering != (m.projection == rustgis_map::Projection::Engineering);
+    if crossing {
+        // The map's other layers with a place are of the kind the map shows.
+        if m.layers.iter().any(|o| o.id != id && super::navigate::layer_system(o).is_some()) {
+            let now =
+                if engineering { "a local engineering drawing, with no place on the globe" } else { "a layer with a place on the globe" };
+            return Err(format!(
+                "Define Projection: {} would be {now}, and map '{}' shows layers of the other kind: copy it to a map of its own first",
+                l.name, m.name
+            ));
+        }
+        super::navigate::ready_map(s.map_mut(), engineering);
+    }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     l.dataset = ds;
     l.touch_geometry();
@@ -6875,6 +6893,10 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     // Before anything it names is read (the repair below reads it).
     let named = crate::received::hold(layer.addresses_mut(), reach);
     named.say(s, &format!("the layer file '{}'", layer.name));
+    // A local engineering drawing and a layer with a place on the globe never share a map (#1971).
+    if let Some(system) = super::navigate::layer_system(&layer) {
+        super::navigate::map_for_system(s, system, &layer.name);
+    }
     // A fresh id and a unique name in this map; the rest goes through project repair.
     let base = layer.name.clone();
     let mut i = 1;

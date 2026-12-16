@@ -111,8 +111,19 @@ pub fn commands() -> Vec<C> {
             if let Some(why) = projection_refused(m, &next) {
                 return Err(why);
             }
+            // Made a local engineering drawing's map: its web tiles are places on the globe (#1971).
+            let tiles = if next == Projection::Engineering && m.projection != Projection::Engineering {
+                m.basemap = Basemap::Blank;
+                std::mem::take(&mut m.tiles).len()
+            } else {
+                0
+            };
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
+            if tiles > 0 {
+                let map = s.map().name.clone();
+                s.notify(format!("Map '{map}': {tiles} web tile layer(s) removed, which have no place on a local engineering drawing's map"), false);
+            }
             // Frames on this map now centred where its projection can't show the centre (a pole
             // on Web Mercator) are drawn centred elsewhere: one counted notice for them all (#2684).
             // Said only when the projection changed: setting it again changes no frame.
@@ -1689,7 +1700,7 @@ pub(crate) fn add_map(s: &mut Session, base: &str) -> String {
 
 /// The system a layer's coordinates are in, when it has a place to be drawn: a vector layer with
 /// geometry, or a georeferenced raster.
-fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
+pub(crate) fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
         Some(r) => r.data.as_ref().filter(|d| d.georeferenced).map(|d| d.crs),
         None => (l.dataset.geometry_type != rustgis_data::GeometryType::None).then(|| l.dataset.coord_crs()),
@@ -1705,9 +1716,38 @@ fn engineering_and_georeferenced(map: &Map) -> (bool, bool) {
         .fold((false, false), |(e, g), crs| if crs == rustgis_data::raster::Crs::Engineering { (true, g) } else { (e, true) })
 }
 
+/// Why `map` can't take a layer in a local engineering system (`engineering`) or one with a place
+/// on the globe: it holds the other kind (#1971). `name` names the layer.
+pub(crate) fn kind_refused(map: &Map, engineering: bool, name: &str) -> Option<String> {
+    let (has_engineering, georeferenced) = engineering_and_georeferenced(map);
+    if engineering && georeferenced {
+        return Some(format!(
+            "{name} is a local engineering drawing, with no place on the globe, and map '{}' holds layers with one: put it on a map of its own",
+            map.name
+        ));
+    }
+    (!engineering && has_engineering).then(|| {
+        format!("{name} has a place on the globe, and map '{}' holds a local engineering drawing: put it on a map of its own", map.name)
+    })
+}
+
+/// Readies `map` for layers of one kind (#1971): a local engineering drawing's map (`engineering`)
+/// on blank paper without the web tiles, which are places on the globe; else Web Mercator's on the
+/// paper basemap.
+pub(crate) fn ready_map(m: &mut Map, engineering: bool) {
+    if engineering {
+        m.set_projection(Projection::Engineering);
+        m.basemap = Basemap::Blank;
+        m.tiles.clear();
+    } else {
+        m.set_projection(Projection::WebMercator);
+        m.basemap = Basemap::Paper;
+    }
+}
+
 /// Why `map` can't be drawn in `next`: a local engineering drawing is shown only on its own map,
 /// and that map shows nothing with a place on the globe (#1971).
-fn projection_refused(map: &Map, next: &Projection) -> Option<String> {
+pub(crate) fn projection_refused(map: &Map, next: &Projection) -> Option<String> {
     let (engineering, georeferenced) = engineering_and_georeferenced(map);
     let to_engineering = *next == Projection::Engineering;
     if to_engineering && georeferenced {
@@ -1733,19 +1773,7 @@ pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs,
     if engineering == (s.map().projection == Projection::Engineering) {
         return false;
     }
-    let switch = |s: &mut Session| {
-        let m = s.map_mut();
-        if engineering {
-            m.set_projection(Projection::Engineering);
-            m.basemap = Basemap::Blank;
-            // A web basemap's tiles are places on the globe (a map readied for a drawing holds no
-            // overlay: `map_is_empty`).
-            m.tiles.clear();
-        } else {
-            m.set_projection(Projection::WebMercator);
-            m.basemap = Basemap::Paper;
-        }
-    };
+    let switch = |s: &mut Session| ready_map(s.map_mut(), engineering);
     if super::map_is_empty(s) {
         switch(s);
         if engineering {

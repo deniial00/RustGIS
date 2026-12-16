@@ -892,6 +892,10 @@ impl Dataset {
         if self.windowed && crs != self.held_in {
             return Err(format!("{}: a layer read in place is held as its source is read", self.name));
         }
+        // A local engineering drawing has no place on the globe, nor a georeferenced layer in it (#1971).
+        if let Some(e) = self.held_in.engineering_mismatch(crs) {
+            return Err(format!("{}: {e}", self.name));
+        }
         let to = self.held_in.to(crs)?;
         if !to.is_identity() {
             let lonlat = self.lonlat_conversion()?;

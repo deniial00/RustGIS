@@ -4875,19 +4875,23 @@ impl Map {
         true
     }
 
-    /// Switches projection, keeping the centre and the ground scale.
+    /// Switches projection, keeping the centre and the ground scale (as the scale bar reads it: a
+    /// local engineering drawing's map in its own metres, #1971).
     /// Bookmarks move with it, so they still show the same place.
     pub fn set_projection(&mut self, p: Projection) {
         let old = self.flat().unnoted();
-        let ground_of = |c: &Camera| (old.inverse(c.center).unwrap_or(Coord::new(0.0, 0.0)), c.res * old.ground_per_unit(c.center));
+        let per_unit = |engineering: bool, flat: &projection::Flat, at: Coord| if engineering { 1.0 } else { flat.ground_per_unit(at) };
+        let was = self.projection == Projection::Engineering;
+        let ground_of = |c: &Camera| (old.inverse(c.center).unwrap_or(Coord::new(0.0, 0.0)), c.res * per_unit(was, &old, c.center));
         let camera = ground_of(&self.camera);
         let marks: Vec<_> = self.bookmarks.iter().map(|b| ground_of(&b.camera)).collect();
         self.projection = p;
         let flat = self.flat().unnoted();
+        let is = self.projection == Projection::Engineering;
         let place = |cam: &mut Camera, (center, ground): (Coord, f64)| {
             // A centre the new projection can't show moves to its origin.
             cam.center = flat.forward_checked(center).or_else(|| flat.forward(Coord::new(0.0, 0.0))).unwrap_or(Coord::new(0.0, 0.0));
-            cam.res = ground / flat.ground_per_unit(cam.center).max(1e-9);
+            cam.res = ground / per_unit(is, &flat, cam.center).max(1e-9);
             cam.clamp();
         };
         place(&mut self.camera, camera);
@@ -5799,6 +5803,15 @@ mod tests {
         assert_eq!(map.own_system(), Some(rustgis_data::raster::Crs::Engineering));
         let flat = map.flat();
         assert!(flat.held(rustgis_data::raster::Crs::Engineering).is_ok_and(|h| h.is_identity()));
+        // Switching to it and back keeps the scale the scale bar reads, away from the equator too.
+        let mut m = Map::new("s");
+        m.camera.center = m.flat().forward(Coord::new(10.0, 40.0)).unwrap();
+        let ground = |m: &Map| m.camera.res * m.ground_per_unit(m.camera.center);
+        let before = ground(&m);
+        for p in [Projection::Engineering, Projection::WebMercator] {
+            m.set_projection(p);
+            assert!((ground(&m) - before).abs() <= 1e-9 * before, "{} {before}", ground(&m));
+        }
     }
 
     /// A frame's ground that holds the whole layer keeps every drawn row, as no ground does, and
