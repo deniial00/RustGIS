@@ -1809,10 +1809,11 @@ pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs,
     if engineering == (s.map().projection == Projection::Engineering) {
         return false;
     }
-    // A map leaving a drawing behind takes the basemap new maps get, when one is set.
+    // A map leaving a drawing behind takes the basemap new maps get (paper without one), not the
+    // drawing's blank one.
     let basemap = |s: &mut Session| {
-        if let Some(b) = s.new_map_basemap.filter(|_| !engineering) {
-            s.map_mut().basemap = b;
+        if !engineering {
+            s.map_mut().basemap = s.new_map_basemap.unwrap_or(Basemap::Paper);
         }
     };
     if super::map_is_empty(s) {
@@ -1831,8 +1832,8 @@ pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs,
     // the drawing's, or Web Mercator's where that would have been a drawing's.
     if engineering || s.map().projection == Projection::Engineering {
         ready_map(s.map_mut(), engineering);
-        basemap(s);
     }
+    basemap(s);
     s.notify(
         if engineering {
             format!("{name} is a local engineering drawing, with no place on the globe, so it was added to a new map, '{map}'")

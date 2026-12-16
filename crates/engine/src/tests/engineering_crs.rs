@@ -176,11 +176,15 @@ fn a_plugin_tool_takes_an_engineering_drawing() {
     rustgis_plugins::load(pkg, "test").unwrap();
     let mut s = Session::new(Project::default());
     add(&mut s, "Section", SECTION);
+    let mark = s.notice_mark();
     let ran = s.run("gp.run", &json!({"tool": "plugin:eng-engineering-tool/m", "params": {"input": "Section"}}));
     rustgis_plugins::unload("eng-engineering-tool");
     ran.unwrap();
     let made = &s.map().layer_by_name("Made").unwrap().dataset;
     assert_eq!((made.coord_crs(), made.crs), (Crs::Engineering, Some(Crs::Engineering)));
+    // Its result names no system: taken in the drawing's metres, and said with the code.
+    let said = s.notices_since(mark);
+    assert!(said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::AssumedEngineeringCrs)), "{said:?}");
 }
 
 /// A georeferenced raster's layer file, added on a drawing's map before its raster is read, goes

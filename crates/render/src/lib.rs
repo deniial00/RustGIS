@@ -4332,7 +4332,6 @@ pub fn tilt_sky(map: &Map) -> (Rgba, Rgba) {
 /// Lifts the labels of extruded features onto their roofs in a tilted view (as MapLibre
 /// does), where the extrusions drawn over the ground would otherwise hide them.
 fn raise_labels(map: &Map, view: &View, candidates: &mut [Candidate]) {
-    let flat = map.flat();
     let cam = view.camera;
     let (w, h) = (view.width, view.height);
     // Each extruded layer's rows by feature id, the label keys naming features by id (#1046).
@@ -4358,7 +4357,7 @@ fn raise_labels(map: &Map, view: &View, candidates: &mut [Candidate]) {
         let metres = x.base_metres_at(&layer.dataset, row, columns) + x.metres_at(&layer.dataset, row, columns).max(0.0);
         let offset = |x: f32, y: f32| {
             let m = cam.try_to_map(f64::from(x), f64::from(y), w, h)?;
-            let up = (metres / (flat.ground_per_unit(m) * map.body().ratio()).max(1e-9) / cam.res.max(1e-9)).clamp(0.0, 1e7);
+            let up = (metres / map.ground_per_unit(m).max(1e-9) / cam.res.max(1e-9)).clamp(0.0, 1e7);
             let (u, v) = cam.ground_px(m);
             let (sx, sy) = cam.project_raised(u, v, up, w, h)?;
             let delta = (sx as f32 - x, sy as f32 - y);

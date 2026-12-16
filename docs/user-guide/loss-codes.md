@@ -908,7 +908,7 @@ The file does not say which coordinate system its coordinates are in, or says on
 
 The file says its coordinates are on a flat local plane without saying their unit, so RustGIS read them as a local engineering system in metres.
 
-**Where you see it:** reading a coordinate system given as WKT (a .prj file, a GeoPackage's definition) that names a local system without a unit.
+**Where you see it:** reading a coordinate system given as WKT (a .prj file, a GeoPackage's definition, a command's crs) that names a local system without a unit; a plugin tool's result, run on a local engineering drawing, that names no coordinate system.
 
 **What to do:** If the coordinates are in another unit, or have a place on the globe, give the coordinate system ("crs" when adding the data, or Define Projection).
 
