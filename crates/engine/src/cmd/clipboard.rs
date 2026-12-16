@@ -174,11 +174,8 @@ fn held_source(s: &Session, p: &Value) -> Result<(u32, Dataset, rustgis_data::lo
     // the map. All converted before anything changes; one with a place the layer's system can't
     // hold is left out, counted and said, rather than the paste refused.
     let (from, own) = (src.coord_crs(), l.dataset.coord_crs());
-    // A local engineering drawing's features have no place on the globe, nor others in it (#1971).
-    if let Some(e) = from.engineering_mismatch(own) {
-        return Err(format!("Paste: {e}"));
-    }
-    // Into Web Mercator by way of longitude/latitude, where the latitudes it can't hold are found.
+    // Into Web Mercator by way of longitude/latitude, where the latitudes it can't hold are found;
+    // refused across the line between a local engineering drawing and the globe (#1971).
     let steps = super::clipboard_source::operations(from, own)?;
     let mut placed = Vec::with_capacity(src.features.len());
     if !steps.is_empty() {

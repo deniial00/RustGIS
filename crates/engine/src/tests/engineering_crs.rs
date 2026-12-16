@@ -240,6 +240,7 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     assert!(s.run("map.graticule", &json!({"on": true})).is_err());
     // Its colour alone changes nothing drawn: allowed.
     s.run("map.graticule", &json!({"color": "#336699"})).unwrap();
+    assert!(s.run("map.body", &json!({"name": "mars"})).is_err());
     let asc = dir.file("dem.asc");
     std::fs::write(&asc, "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2 3\n4 -9999 6\n7 8 9000\nNODATA_value -9999\n")
         .unwrap();
@@ -317,6 +318,11 @@ fn copied_engineering_features_keep_their_metres() {
     let places = s.map().layer_by_name("Places").unwrap().id;
     assert!(s.run("edit.paste", &json!({"layer": places, "text": text})).unwrap_err().contains("local engineering system"));
     assert!(s.run("edit.paste", &json!({"layer": places})).unwrap_err().contains("local engineering system"));
+    // The operations every paste path converts by (a surface read too) refuse the line.
+    for (from, own) in [(Crs::Engineering, Crs::LonLat), (Crs::Engineering, Crs::WebMercator), (Crs::LonLat, Crs::Engineering)] {
+        assert!(crate::cmd::clipboard_source::operations(from, own).is_err(), "{from:?} -> {own:?}");
+    }
+    assert!(crate::cmd::clipboard_source::operations(Crs::Engineering, Crs::Engineering).is_ok_and(|o| o.is_empty()));
 }
 
 /// Whichever way a layer arrives, a drawing and a layer with a place on the globe never share a
