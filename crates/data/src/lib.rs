@@ -2217,7 +2217,8 @@ fn convert_keeping_missing(to: &raster::Reprojection, g: &Geometry, held: &HeldP
 /// keeping the geometries: rings whose area is ambiguous, the features holding them, and the
 /// features whose place can't be given in longitude/latitude.
 pub(crate) struct AreaAmbiguity {
-    to: std::result::Result<raster::Reprojection, String>,
+    /// `None` for a local engineering drawing, measured on its plane, which has no poles (#1971).
+    to: Option<std::result::Result<raster::Reprojection, String>>,
     rings: usize,
     features: usize,
     unplaced: usize,
@@ -2226,12 +2227,14 @@ pub(crate) struct AreaAmbiguity {
 impl AreaAmbiguity {
     /// Counts for geometries of `ds`, read in longitude/latitude.
     pub(crate) fn for_dataset(ds: &Dataset) -> Self {
-        Self { to: ds.lonlat_conversion(), rings: 0, features: 0, unplaced: 0 }
+        let to = (ds.coord_crs() != raster::Crs::Engineering).then(|| ds.lonlat_conversion());
+        Self { to, rings: 0, features: 0, unplaced: 0 }
     }
 
     /// Counts one geometry.
     pub(crate) fn add(&mut self, g: &Geometry) {
-        match self.to.as_ref().map_err(String::clone).and_then(|to| Dataset::geometry_to_lonlat_by(to, g)) {
+        let Some(to) = &self.to else { return };
+        match to.as_ref().map_err(String::clone).and_then(|to| Dataset::geometry_to_lonlat_by(to, g)) {
             Ok(g) => {
                 let rings = g.ambiguous_area_rings();
                 if rings > 0 {
