@@ -2403,6 +2403,10 @@ pub(crate) fn add_photos_to(s: &mut Session, name: &str, zoom: Option<bool>, fee
             // Read in longitude/latitude, held in the layer's system: through WGS 84, as a photo's
             // position is data, not a place on the map.
             let mut photos = Vec::new();
+            // A local engineering drawing has no place for a photo's GPS position (#1971).
+            if let Some(e) = rustgis_data::raster::Crs::LonLat.engineering_mismatch(l.dataset.coord_crs()) {
+                return Err(format!("{}: {e}", l.name));
+            }
             let to = rustgis_data::raster::Crs::LonLat.to(l.dataset.coord_crs()).map_err(|e| format!("{}: {e}", l.name))?;
             let none = rustgis_data::HeldPlaces::default();
             for f in ds.features.into_iter().take(added) {
@@ -5445,10 +5449,13 @@ pub(crate) fn add_source_read(
                         _ => return Ok(()),
                     };
                     rl.subdataset = Some(table_name);
+                    let before = s.project.active_map;
                     let added = super::raster::add_file_raster(s, &title, rl, Some(false), None)?;
                     if let Some(id) = added["layer"].as_u64().and_then(|v| u32::try_from(v).ok()) {
                         ids.push(id);
                         landed.push(s.project.active_map);
+                        // Gone to a map made for it (#1971): framed there.
+                        moved |= s.project.active_map != before;
                     }
                     added_raster = true;
                     if data_type == RasterDataType::GriddedCoverage {
@@ -6933,10 +6940,9 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     // Before anything it names is read (the repair below reads it).
     let named = crate::received::hold(layer.addresses_mut(), reach);
     named.say(s, &format!("the layer file '{}'", layer.name));
-    // A local engineering drawing and a layer with a place on the globe never share a map (#1971).
-    if let Some(system) = super::navigate::layer_system(&layer) {
-        super::navigate::map_for_system(s, system, &layer.name);
-    }
+    // A local engineering drawing and a layer with a place on the globe never share a map (#1971);
+    // on a map made for it, it is framed.
+    let moved = super::navigate::layer_system(&layer).is_some_and(|system| super::navigate::map_for_system(s, system, &layer.name));
     // A fresh id and a unique name in this map; the rest goes through project repair.
     let base = layer.name.clone();
     let mut i = 1;
@@ -6955,6 +6961,9 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     let id = s.map_mut().add_layer(layer);
     settle_added(s, &[id])?;
     s.active_layer = Some(id);
+    if moved {
+        s.zoom_to_layers(&[id], rustgis_map::ExtentOf::All);
+    }
     Ok(json!({"layer": id}))
 }
 

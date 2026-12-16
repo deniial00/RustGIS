@@ -1465,6 +1465,8 @@ struct MapInputs<'a> {
     /// The first of its inputs that is a local engineering drawing (#1971), when one is: what the
     /// tool makes from it has no place on the globe either ([`MapInputs::hold_results`]).
     engineering: Option<String>,
+    /// Whether the tool is a plugin's, whose results come as GeoJSON that may name no system.
+    plugin: bool,
     /// The layers (by lowercase name) it reads only the attributes of, read as they are
     /// ([`attributes_only`]).
     unread: std::collections::HashSet<String>,
@@ -1570,8 +1572,9 @@ impl MapInputs<'_> {
         if self.work == Crs::LonLat && project.is_none() {
             return Ok(());
         }
-        // The layers kept in longitude/latitude, and why the first was.
-        let (mut kept, mut why) = (0usize, None);
+        // The layers kept in longitude/latitude, and why the first was; and those of a drawing's
+        // run naming no system, taken in its metres.
+        let (mut kept, mut why, mut assumed) = (0usize, None, Vec::new());
         let mut hold = |ds: &mut Dataset| -> Result<(), String> {
             if ds.geometry_type == rustgis_data::GeometryType::None {
                 return Ok(());
@@ -1599,7 +1602,12 @@ impl MapInputs<'_> {
                     Some(c) if c != Crs::Engineering => {
                         return Err(format!("{}: {}", ds.name, Crs::Engineering.engineering_mismatch(c).unwrap_or_default()));
                     }
-                    _ => (ds.held_in, ds.crs) = (Crs::Engineering, Some(Crs::Engineering)),
+                    given => {
+                        if given.is_none() && self.plugin {
+                            assumed.push(ds.name.clone());
+                        }
+                        (ds.held_in, ds.crs) = (Crs::Engineering, Some(Crs::Engineering));
+                    }
                 },
                 (work, _) => ds.held_in = work,
             }
@@ -1626,6 +1634,16 @@ impl MapInputs<'_> {
                 n => format!(" (and {} more layer{})", n - 1, if n == 2 { "" } else { "s" }),
             };
             result.messages.push(format!("{name}{others} is kept in longitude/latitude, not the project's {}: {reason}", p.label()));
+        }
+        // A plugin's result naming no system in a drawing's run is taken in its metres (#1971).
+        if let Some(first) = assumed.first() {
+            let others = if assumed.len() > 1 { format!(" and {} more", assumed.len() - 1) } else { String::new() };
+            result.losses.push(LossMessage {
+                code: rustgis_data::loss::LossCode::AssumedEngineeringCrs,
+                text: format!(
+                    "{first}{others} named no coordinate system: read as the drawing's local metres (a plugin names ENGINEERING to say so)"
+                ),
+            });
         }
         Ok(())
     }
@@ -1864,6 +1882,7 @@ fn inputs_of<'a>(
         loaded: full,
         work,
         engineering,
+        plugin: spec.is_some_and(|t| rustgis_plugins::split_id(t.id).is_some()),
         left_out_whole,
         unread,
         messages,
