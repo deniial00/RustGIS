@@ -183,8 +183,8 @@ fn a_plugin_tool_takes_an_engineering_drawing() {
     assert_eq!((made.coord_crs(), made.crs), (Crs::Engineering, Some(Crs::Engineering)));
 }
 
-/// A raster's system is known once it is read: a georeferenced raster's layer file added on a
-/// drawing's map is refused, and nothing is added.
+/// A georeferenced raster's layer file, added on a drawing's map before its raster is read, goes
+/// to a map of its own.
 #[test]
 fn a_georeferenced_raster_layer_file_stays_off_a_drawing() {
     let dir = Dir::new("raster-file");
@@ -197,9 +197,25 @@ fn a_georeferenced_raster_layer_file_stays_off_a_drawing() {
     s.run("map.new", &json!({"name": "Drawing"})).unwrap();
     add(&mut s, "Section", SECTION);
     assert_eq!(s.map().projection, Projection::Engineering);
-    let error = s.run("layer.addLayerFile", &json!({"path": file})).unwrap_err();
-    assert!(error.contains("map of its own"), "{error}");
-    assert_eq!(s.map().layers.len(), 1);
+    let drawing = s.project.active_map;
+    s.run("layer.addLayerFile", &json!({"path": file})).unwrap();
+    assert_ne!(s.project.active_map, drawing);
+    assert_eq!(s.map().projection, Projection::WebMercator);
+    assert_eq!(s.project.maps[drawing].layers.len(), 1);
+}
+
+/// A raster read in place (a web address's) has a place on the globe: added on a drawing's map,
+/// it goes to a map of its own before it is read.
+#[test]
+fn a_raster_read_in_place_goes_to_a_map_of_its_own() {
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let drawing = s.project.active_map;
+    let raster = rustgis_map::RasterLayer::unread_in_place("https://tile.example/dem.tif");
+    crate::cmd::raster::add_file_raster(&mut s, "dem", raster, Some(false), None).unwrap();
+    assert_ne!(s.project.active_map, drawing);
+    assert_eq!(s.map().projection, Projection::WebMercator);
+    assert!(s.map().layer_by_name("dem").is_some());
 }
 
 /// What would give a drawing a place on the globe is refused: a position, a grid, a tool's
@@ -212,6 +228,10 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     assert!(s.run("map.convertPosition", &json!({"x": 10, "y": 5000000})).unwrap_err().contains("local engineering drawing"));
     let camera = s.run("map.camera", &Value::Null).unwrap();
     assert!(camera["lon"].is_null() && camera["lat"].is_null(), "{camera}");
+    let info = s.run("info.project", &Value::Null).unwrap();
+    assert!(info["center"].is_null() && info["extent"].is_null(), "{info}");
+    let section = &info["layers"][0];
+    assert_eq!((section["extent"].clone(), section["localExtent"].clone()), (Value::Null, json!([0.0, 5000000.0, 100.0, 5000100.0])));
     assert!(s.run("map.graticule", &json!({"on": true})).is_err());
     let asc = dir.file("dem.asc");
     std::fs::write(&asc, "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2 3\n4 -9999 6\n7 8 9000\nNODATA_value -9999\n")

@@ -92,7 +92,11 @@ fn placed(s: &Session, decl: &rustgis_plugins::PanelDecl, given: &Value) -> (Val
     let mut out = given.clone();
     let map = s.map();
     let flat = Flat::of(&map.projection);
+    // A local engineering drawing's map: x and y are its metres, and the degrees a pick was read
+    // in name no place on the globe, so they are left out (#1971).
+    let engineering = map.projection == rustgis_map::Projection::Engineering;
     let crs = match (&map.projection, &flat) {
+        _ if engineering => "ENGINEERING".to_string(),
         (rustgis_map::Projection::Custom(code), Flat::Custom(_)) => match rustgis_map::projection::lookup(code) {
             Ok((_, label)) if label.starts_with("EPSG:") || label.starts_with("ESRI:") => label,
             Ok((proj4, _)) => proj4,
@@ -136,13 +140,18 @@ fn placed(s: &Session, decl: &rustgis_plugins::PanelDecl, given: &Value) -> (Val
                 Some(b) if d.picks_box() => [b.get(1), b.get(3)].into_iter().filter_map(num).collect(),
                 _ => num(v.get("lat")).into_iter().collect(),
             };
-            if matches!(flat, Flat::Mercator) && !add.is_empty() && lats.iter().any(|l| l.abs() > crate::geom::MAX_LAT) {
+            if matches!(flat, Flat::Mercator) && !engineering && !add.is_empty() && lats.iter().any(|l| l.abs() > crate::geom::MAX_LAT) {
                 clamped.push(d.key().to_string());
             }
             let kept = |k: &str, a: &Value| add.iter().any(|(n, b)| *n == k && same_value(a, b));
             // With nothing of the map's to put there, given ones are left out: said as unplaced.
             if !add.is_empty() && was.iter().any(|(k, a)| !kept(k, a)) {
                 replaced.push(d.key().to_string());
+            }
+        }
+        if engineering {
+            for k in ["lon", "lat", "bbox"] {
+                v.remove(k);
             }
         }
         for (k, value) in add {
