@@ -1202,7 +1202,8 @@ pub(crate) fn link_of(map: &Map) -> Option<String> {
 }
 
 /// Moves the map to a MapLibre-style view: a place, a zoom (512-pixel tiles), a bearing and a
-/// pitch, each kept as it is when not given.
+/// pitch, each kept as it is when not given. A place or a zoom is refused on a local engineering
+/// drawing's map, which has no place on the globe (#1971).
 pub(crate) fn go_to_view(
     s: &mut Session,
     center: Option<Coord>,
@@ -1211,6 +1212,9 @@ pub(crate) fn go_to_view(
     pitch: Option<f64>,
 ) -> Result<(), String> {
     let m = s.map();
+    if m.projection == Projection::Engineering && (center.is_some() || zoom.is_some()) {
+        return Err("a local engineering drawing's map has no place on the globe to go to".into());
+    }
     let flat = m.flat().unnoted();
     let lonlat = match center {
         Some(c) => c,
@@ -1236,10 +1240,6 @@ pub(crate) fn go_to_view(
 fn go_to_link(s: &mut Session, p: &Value) -> CmdResult {
     let url = ps(p, "url").ok_or("url is required")?;
     let l = parse_link(url).ok_or("the link has no map position (#zoom/lat/lon[/bearing[/pitch]])")?;
-    // Its place is lon/lat, which a local engineering drawing's map has none of (#1971).
-    if s.map().projection == Projection::Engineering {
-        return Err("a local engineering drawing's map has no place on the globe to go to from a map link".into());
-    }
     go_to_view(s, Some(Coord::new(l.lon, l.lat)), Some(l.zoom), Some(l.bearing), Some(l.pitch))?;
     Ok(json!({"lon": l.lon, "lat": l.lat, "zoom": l.zoom, "bearing": s.map().camera.bearing, "pitch": s.map().camera.pitch}))
 }

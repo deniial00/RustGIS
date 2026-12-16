@@ -242,7 +242,7 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     s.run("map.graticule", &json!({"color": "#336699"})).unwrap();
     assert!(s.run("map.body", &json!({"name": "mars"})).is_err());
     let camera = s.map().camera;
-    assert!(s.run("map.goToLink", &json!({"url": "https://example.com/#12/48.2/16.4"})).unwrap_err().contains("map link"));
+    assert!(s.run("map.goToLink", &json!({"url": "https://example.com/#12/48.2/16.4"})).unwrap_err().contains("no place on the globe"));
     let bookmarks = json!({"format": 1, "bookmarks": [{"name": "Vienna", "lon": 16.4, "lat": 48.2, "res": 10.0}]}).to_string();
     assert!(s.run("bookmark.import", &json!({"text": bookmarks})).unwrap_err().contains("no place on the globe"));
     assert_eq!((s.map().camera.center, s.map().bookmarks.len()), (camera.center, 0));
