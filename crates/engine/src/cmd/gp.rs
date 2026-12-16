@@ -3172,8 +3172,9 @@ fn env_rows(
             // the run says none is inside).
             let own = std::cell::OnceCell::new();
             let by_own = |g: &rustgis_data::Geometry| g.extent().intersects(own.get_or_init(|| ds.extent_from_lonlat(&e)));
-            // A test of each, the features kept as they are: not a missing grid's loss.
-            let to_lonlat = ds.lonlat_conversion().ok().map(rustgis_data::raster::Reprojection::unnoted);
+            // A test of each, the features kept as they are: not a missing grid's loss. A local
+            // engineering drawing's as its map draws it, where its map's extent was taken (#1971).
+            let to_lonlat = ds.drawn_conversion().ok().map(rustgis_data::raster::Reprojection::unnoted);
             let meets = |g: &rustgis_data::Geometry| match &to_lonlat {
                 Some(to) if to.is_identity() => g.extent().intersects(&e),
                 Some(to) => Dataset::geometry_to_lonlat_by(to, g).map_or_else(|_| by_own(g), |g| g.extent().intersects(&e)),

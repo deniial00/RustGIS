@@ -1483,7 +1483,8 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
         trim_ranked(&mut ranked, descending, limit);
         rows.extend(ranked.into_iter().map(|(r, _)| r));
     }
-    let lonlat = ds.lonlat_conversion()?;
+    // A local engineering drawing has no place to give (#1971): its rows go without one.
+    let lonlat = if ds.coord_crs() == rustgis_engine::data::raster::Crs::Engineering { None } else { Some(ds.lonlat_conversion()?) };
     let out = rows
         .into_iter()
         .map(|r| {
@@ -1495,7 +1496,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
             o.insert("_id".into(), json!(f.id()));
             // Where it is (its extent's centre, in longitude/latitude), for zooming or going to it.
             // Left out where it isn't a place (`point` gives only finite ones).
-            if let Some(c) = f.geometry().and_then(|g| lonlat.point(g.extent().center())) {
+            if let Some(c) = f.geometry().zip(lonlat.as_ref()).and_then(|(g, lonlat)| lonlat.point(g.extent().center())) {
                 o.insert("_lon".into(), json!((c.x * 1e5).round() / 1e5));
                 o.insert("_lat".into(), json!((c.y * 1e5).round() / 1e5));
             }

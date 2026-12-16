@@ -440,6 +440,11 @@ pub fn csv_system_note(path: &str, geometry_type: GeometryType, crs: Crs) -> Opt
 /// others ([`default_export_note`] says which system is written instead).
 pub fn default_export_crs(ds: &Dataset, ext: &str) -> Crs {
     let ext = ext.to_ascii_lowercase();
+    // A local engineering drawing has nothing else to be written in (#1971): a CSV's x and y
+    // columns keep its metres too ([`csv_system_note`] says the file can't name them).
+    if ds.coord_crs() == Crs::Engineering && export_loss_kind(&ext) == Losses::Csv {
+        return Crs::Engineering;
+    }
     ds.crs.filter(|&c| PROJECTED_FORMATS.contains(&ext.as_str()) && check_projected(&ext, c).is_ok()).unwrap_or(Crs::LonLat)
 }
 

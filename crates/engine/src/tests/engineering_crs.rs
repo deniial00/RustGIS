@@ -131,6 +131,16 @@ fn tools_work_on_an_engineering_drawing_in_its_plane_only() {
     s.run("gp.run", &json!({"tool": "buffer", "params": {"input": "Section", "distance": 0.01}})).unwrap();
     let buffer = s.map().layers.iter().find(|l| l.name != "Section").unwrap();
     assert_eq!(buffer.dataset.coord_crs(), Crs::Engineering);
+    // The processing extent of the drawing's map admits its features.
+    s.run("gp.env", &json!({"extent": "full"})).unwrap();
+    s.run("gp.run", &json!({"tool": "buffer", "params": {"input": "Section", "distance": 0.01, "output": "InExtent"}})).unwrap();
+    assert_eq!(s.map().layer_by_name("InExtent").unwrap().feature_count(), Some(1));
+    s.run("gp.env", &json!({"extent": null})).unwrap();
+    // Its labels become annotation in its own metres.
+    s.run("labels.field", &json!({"layer": "Section", "field": "n"})).unwrap();
+    s.run("labels.enable", &json!({"layer": "Section", "on": true})).unwrap();
+    let made = s.run("labels.convert", &json!({"layer": "Section", "name": "Notes"})).unwrap();
+    assert_eq!(s.map().layer_by_name("Notes").map(|l| l.dataset.coord_crs()), Some(Crs::Engineering), "{made}");
     // A tool that works on the globe refuses it.
     let error =
         s.run("gp.run", &json!({"tool": "tabulateIntersection", "params": {"zones": "Section", "classes": "Section"}})).unwrap_err();
@@ -139,6 +149,13 @@ fn tools_work_on_an_engineering_drawing_in_its_plane_only() {
     assert!(error.contains("Calculate Geometry measures it in metres"), "{error}");
     // Count Points measures what it summarizes on the ground.
     let error = s.run("gp.run", &json!({"tool": "countPoints", "params": {"polygons": "Section", "points": "Section"}})).unwrap_err();
+    assert!(error.contains("works on the globe"), "{error}");
+    let pegs = SECTION.replace(
+        r#""Polygon","coordinates":[[[0,5000000],[100,5000000],[100,5000100],[0,5000100],[0,5000000]]]"#,
+        r#""Point","coordinates":[0,5000000]"#,
+    );
+    add(&mut s, "Pegs", &pegs);
+    let error = s.run("gp.run", &json!({"tool": "traceNetwork", "params": {"network": "Section", "starts": "Pegs"}})).unwrap_err();
     assert!(error.contains("works on the globe"), "{error}");
     // Nor is it combined with a layer that has a place on the globe (only a script could put
     // both on one map).
@@ -243,6 +260,8 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     // Its colour alone changes nothing drawn: allowed.
     s.run("map.graticule", &json!({"color": "#336699"})).unwrap();
     assert!(s.run("map.body", &json!({"name": "mars"})).is_err());
+    let around = json!({"lon": 0.0, "lat": 45.0, "radius": 100.0});
+    assert!(s.run("analysis.neighborhood", &around).unwrap_err().contains("no place"));
     let camera = s.map().camera;
     assert!(s.run("map.goToLink", &json!({"url": "https://example.com/#12/48.2/16.4"})).unwrap_err().contains("no place on the globe"));
     let bookmarks = json!({"format": 1, "bookmarks": [{"name": "Vienna", "lon": 16.4, "lat": 48.2, "res": 10.0}]}).to_string();
@@ -254,6 +273,20 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     s.run("layer.addData", &json!({"path": asc, "crs": "ENGINEERING"})).unwrap();
     let error = s.run("gp.run", &json!({"tool": "checkDem", "params": {"input": "dem"}})).unwrap_err();
     assert!(error.contains("no place on the globe"), "{error}");
+}
+
+/// A drawing's file added whole is recorded, for its file's changes, in its own metres.
+#[test]
+fn an_engineering_file_is_added_and_recorded_in_its_metres() {
+    let dir = Dir::new("added");
+    let path = dir.file("section.geojson");
+    std::fs::write(&path, SECTION).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path})).unwrap();
+    let l = s.map().layer_by_name("section").unwrap();
+    assert_eq!((l.dataset.coord_crs(), s.map().projection.clone()), (Crs::Engineering, Projection::Engineering));
+    let record = l.synced.clone().expect("the file is recorded");
+    assert_eq!(record.digest_of(&l.dataset).unwrap(), record.digest());
 }
 
 /// A drawing in a file read in place is read whole, in its own metres; an ENGINEERING project
@@ -389,6 +422,11 @@ fn calculate_geometry_measures_an_engineering_drawing_in_local_metres() {
     let ds = &s.map().layer_by_name("Section").unwrap().dataset;
     let a = ds.value(0, ds.field_index("a").unwrap()).as_f64().unwrap();
     assert!((a - 10_000.0).abs() < 1e-6, "{a}");
+    // The field calculator's $area too, with no pole to make it ambiguous.
+    s.run("edit.addField", &json!({"layer": "Section", "name": "e", "type": "Double"})).unwrap();
+    s.run("edit.calculateField", &json!({"layer": "Section", "field": "e", "expression": "$area"})).unwrap();
+    let ds = &s.map().layer_by_name("Section").unwrap().dataset;
+    assert_eq!(ds.value(0, ds.field_index("e").unwrap()).as_f64(), Some(10_000.0));
     let again = json!({"epsg": 32633, "overwrite": true, "create": false, "field": "a", "layer": "Section", "property": "area", "unit": "m2", "scope": "all"});
     assert!(s.run("edit.calculateGeometry", &again).unwrap_err().contains("local engineering system"));
     // A point's X in its own metres; in degrees it has none.
@@ -417,4 +455,20 @@ fn an_engineering_drawing_exports_only_where_it_keeps_its_metres() {
     let (back, _) = rustgis_data::io::read_path(std::path::Path::new(&gpkg)).unwrap();
     assert_eq!(back.coord_crs(), Crs::Engineering);
     assert_eq!(back.geometry_type, GeometryType::Polygon);
+    // A 3D model of it is in its metres, from its corner: the square is 100 m across.
+    let obj = dir.file("s.obj");
+    s.run("share.export3d", &json!({"layer": "Section", "path": obj, "height": 10})).unwrap();
+    let text = std::fs::read_to_string(&obj).unwrap();
+    let widest = text.lines().filter_map(|l| l.strip_prefix("v ")?.split(' ').next()?.parse::<f64>().ok()).fold(0.0, f64::max);
+    assert!((widest - 100.0).abs() < 1e-3, "{widest}");
+    // A CSV's x and y columns are its metres too.
+    add(
+        &mut s,
+        "Pegs",
+        r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[12.5,5000040]}}]}"#,
+    );
+    let csv = dir.file("s.csv");
+    s.run("share.exportLayer", &json!({"layer": "Pegs", "path": csv})).unwrap();
+    let text = std::fs::read_to_string(&csv).unwrap();
+    assert!(text.contains("12.5") && text.contains("5000040"), "{text}");
 }

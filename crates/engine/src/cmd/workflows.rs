@@ -3266,6 +3266,10 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
         return Err("lon must be a finite number and lat within -90 to 90".into());
     }
     let radius = f(p, "radius").filter(|r| *r > 0.0).ok_or("radius is required (metres)")?.min(5e6);
+    // Its place is longitude/latitude, which a local engineering drawing's map has none of (#1971).
+    if s.map().projection == rustgis_map::Projection::Engineering {
+        return Err("Neighborhood Explorer works on the globe, where a local engineering drawing has no place: use Select Layer By Location with a buffer instead".into());
+    }
     let only: Option<Vec<String>> =
         p.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_ascii_lowercase)).collect());
     let mut out = Vec::new();

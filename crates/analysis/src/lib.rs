@@ -371,7 +371,7 @@ impl ToolSpec {
     /// and areas of what it summarizes): a local engineering drawing, with no place there, can't be
     /// measured by it.
     pub fn measures_on_the_ground(&self) -> bool {
-        matches!(self.id, "calculateGeometry" | "serviceArea" | "odCostMatrix" | "countPoints")
+        matches!(self.id, "calculateGeometry" | "serviceArea" | "odCostMatrix" | "countPoints" | "traceNetwork")
     }
 
     /// Whether the tool crosses its inputs' edges with each other's (overlays and spatial
