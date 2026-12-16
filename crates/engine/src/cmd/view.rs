@@ -322,8 +322,9 @@ fn walk(s: &mut Session, p: &Value) -> CmdResult {
     if up != 0.0 {
         m.camera.zoom_at(0.8f64.powf(up), w / 2.0, h / 2.0, w, h);
     }
-    let c = m.center_lonlat();
-    Ok(json!({"lon": c.x, "lat": c.y}))
+    // A local engineering drawing's map shows no place on the globe (#1971).
+    let c = (m.projection != rustgis_map::Projection::Engineering).then(|| m.center_lonlat());
+    Ok(json!({"lon": c.map(|c| c.x), "lat": c.map(|c| c.y)}))
 }
 
 /// The keys of `map.terrain`'s `"block"` object, which its refusals list (and the help reads).
