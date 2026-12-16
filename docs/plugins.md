@@ -685,7 +685,9 @@ site to report on, an area to download.
   sides, and `extent` is the box around both, as wide as the map. A plugin that needs boxes inside
   the world splits `bbox` at the antimeridian. A place on another body's map, or one the projection
   can't show, has only its degrees, and on Web Mercator and the globe one past ±85.05° of latitude
-  has its map coordinates at that edge, each with a warning. A place keeps the map coordinates of
+  has its map coordinates at that edge, each with a warning. On a local engineering drawing's map,
+  which has no place on the globe, a pick has only `x` and `y` (or `extent`) in the drawing's
+  metres, with `crs` `ENGINEERING`, and no degrees. A place keeps the map coordinates of
   the map it was picked on, which its `crs` names, until it is picked again.
 - The pane shows the place picked last under the pick, and the map marks it (a box's outline)
   while the panel is open.

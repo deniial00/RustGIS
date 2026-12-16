@@ -1725,10 +1725,12 @@ impl Dataset {
 
     /// Refused when its places would cross the line between a local engineering drawing and the
     /// globe going into `crs` (#1971): one has no place in the other. A dataset with no places
-    /// (no features, or no geometry) crosses nothing.
+    /// (no features, or none with geometry) crosses nothing.
     pub fn engineering_line(&self, crs: raster::Crs) -> std::result::Result<(), String> {
         match self.coord_crs().engineering_mismatch(crs) {
-            Some(e) if self.geometry_type != GeometryType::None && !self.features.is_empty() => Err(format!("{}: {e}", self.name)),
+            Some(e) if self.geometry_type != GeometryType::None && self.features.rows().any(|f| f.geometry().is_some()) => {
+                Err(format!("{}: {e}", self.name))
+            }
             _ => Ok(()),
         }
     }

@@ -900,6 +900,8 @@ pub fn write_bytes_noted_within(
         let notes = shapefile_export_values_notes(ds, &ext, name, crate::progress::check)?;
         return Ok((bytes, left_out, notes, ds.lonlat_extent()));
     }
+    // A local engineering drawing is written only in its own metres (#1971).
+    ds.engineering_line(crs).map_err(DataError::Format)?;
     if limit.bounded() {
         if let Some(ByteWriter::Text(writer)) = write_spec(&ext).map(|write| write.bytes) {
             let to = ds.coord_crs().to(crs).map_err(DataError::Format)?;

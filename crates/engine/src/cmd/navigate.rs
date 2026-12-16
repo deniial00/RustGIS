@@ -1705,17 +1705,24 @@ pub(crate) fn add_map(s: &mut Session, base: &str) -> String {
 }
 
 /// The system a layer's coordinates are in, when it has a place to be drawn: a vector layer with
-/// geometry, or a georeferenced raster; one not read yet (from a layer file) by the system it is
-/// to be read in, when that is a local engineering drawing's.
+/// geometry, or a raster ([`raster_system`]).
 pub(crate) fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
-        Some(r) => match &r.data {
-            Some(d) => d.georeferenced.then_some(d.crs),
-            None => {
-                r.crs.as_deref().filter(|t| rustgis_data::raster::Crs::names_engineering(t)).map(|_| rustgis_data::raster::Crs::Engineering)
-            }
-        },
+        Some(r) => raster_system(r),
         None => (l.dataset.geometry_type != rustgis_data::GeometryType::None).then(|| l.dataset.coord_crs()),
+    }
+}
+
+/// The system a raster's cells are placed in: a georeferenced one's (none for a scan); one not
+/// read yet (from a layer file, or read in place as the map draws) by the system it is to be read
+/// in when that is a local engineering drawing's (#1971), else as having a place on the globe,
+/// which is all a raster read without a system given can have here.
+pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data::raster::Crs> {
+    use rustgis_data::raster::Crs;
+    match &r.data {
+        Some(d) => d.georeferenced.then_some(d.crs),
+        None if r.crs.as_deref().is_some_and(Crs::names_engineering) => Some(Crs::Engineering),
+        None => Some(Crs::LonLat),
     }
 }
 
@@ -1802,8 +1809,15 @@ pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs,
     if engineering == (s.map().projection == Projection::Engineering) {
         return false;
     }
+    // A map leaving a drawing behind takes the basemap new maps get, when one is set.
+    let basemap = |s: &mut Session| {
+        if let Some(b) = s.new_map_basemap.filter(|_| !engineering) {
+            s.map_mut().basemap = b;
+        }
+    };
     if super::map_is_empty(s) {
         let n = ready_map(s.map_mut(), engineering);
+        basemap(s);
         let map = s.map().name.clone();
         say_tiles_removed(s, &map, n);
         if engineering {
@@ -1813,8 +1827,12 @@ pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs,
     }
     let old = s.map().name.clone();
     let map = add_map(s, name);
-    // A map made for it: what it starts with is no one's to lose.
-    ready_map(s.map_mut(), engineering);
+    // A map made for it, as New Map makes one (the project's system, the new-map basemap), made
+    // the drawing's, or Web Mercator's where that would have been a drawing's.
+    if engineering || s.map().projection == Projection::Engineering {
+        ready_map(s.map_mut(), engineering);
+        basemap(s);
+    }
     s.notify(
         if engineering {
             format!("{name} is a local engineering drawing, with no place on the globe, so it was added to a new map, '{map}'")

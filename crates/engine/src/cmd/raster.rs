@@ -770,8 +770,8 @@ fn add_raster_with_reason(
     }
     // A local engineering drawing and a layer with a place on the globe never share a map
     // (#1971): one readied for it is empty, so the raster is framed below as on any empty map.
-    if let Some(d) = layer.data.as_ref().filter(|d| d.georeferenced) {
-        super::navigate::map_for_system(s, d.crs, name);
+    if let Some(system) = super::navigate::raster_system(&layer) {
+        super::navigate::map_for_system(s, system, name);
     }
     // File RGB styles already have the default stretch and resampling. Other default styles
     // can take the default ramp when their renderer is a single-band stretch.
