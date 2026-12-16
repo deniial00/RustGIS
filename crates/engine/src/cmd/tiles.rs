@@ -64,6 +64,10 @@ fn bodies(s: &Session) -> Value {
 /// Moves the map to a celestial body: its size sets the map's distances, areas and scale, and
 /// (unless `basemap` is false) one of its basemaps replaces the web basemaps.
 fn body(s: &mut Session, p: &Value) -> CmdResult {
+    // A local engineering drawing's map is in its own metres, on no body (#1971).
+    if s.map().projection == rustgis_map::Projection::Engineering {
+        return Err("a local engineering drawing's map is in its own metres, on no celestial body".into());
+    }
     let keep = p.get("basemap").and_then(Value::as_bool) == Some(false);
     let basemap = match ps(p, "basemap") {
         Some(id) => Some(planets::basemap(id).ok_or_else(|| format!("no planetary basemap '{id}' (map.bodies lists them)"))?),
