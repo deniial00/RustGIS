@@ -6737,7 +6737,8 @@ fn define_projection(s: &mut Session, p: &Value) -> CmdResult {
     if crossing {
         // The map's other layers with a place are of the kind the map shows, and tiles that are
         // data have a place on the globe.
-        if m.layers.iter().any(|o| o.id != id && super::navigate::layer_system(o).is_some()) || (engineering && super::holds_tile_data(m)) {
+        if m.layers.iter().any(|o| o.id != id && super::navigate::placed_system(o).is_some()) || (engineering && super::holds_tile_data(m))
+        {
             let now =
                 if engineering { "a local engineering drawing, with no place on the globe" } else { "a layer with a place on the globe" };
             return Err(format!(
@@ -6823,7 +6824,7 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     named.say(s, &format!("the layer file '{}'", layer.name));
     // A local engineering drawing and a layer with a place on the globe never share a map (#1971);
     // on a map made for it, it is framed.
-    let moved = super::navigate::layer_system(&layer).is_some_and(|system| super::navigate::map_for_system(s, system, &layer.name));
+    let moved = super::navigate::placed_system(&layer).is_some_and(|system| super::navigate::map_for_system(s, system, &layer.name));
     // A fresh id and a unique name in this map; the rest goes through project repair.
     let base = layer.name.clone();
     let mut i = 1;

@@ -183,7 +183,7 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     // A local engineering drawing and a layer with a place on the globe never share a map
     // (#1971): a map with no layer with a place takes the copies' kind.
     let kinds =
-        || clip.layers.iter().filter_map(|l| super::navigate::layer_system(l).map(|c| (c == rustgis_data::raster::Crs::Engineering, l)));
+        || clip.layers.iter().filter_map(|l| super::navigate::placed_system(l).map(|c| (c == rustgis_data::raster::Crs::Engineering, l)));
     let mut ready = None;
     if let Some((engineering, first)) = kinds().next() {
         if let Some((_, other)) = kinds().find(|(e, _)| *e != engineering) {
@@ -192,7 +192,7 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
                 first.name, other.name
             ));
         }
-        if !m.layers.iter().any(|l| super::navigate::layer_system(l).is_some()) && !super::holds_tile_data(m) {
+        if !m.layers.iter().any(|l| super::navigate::placed_system(l).is_some()) && !super::holds_tile_data(m) {
             ready = (engineering != (m.projection == rustgis_map::Projection::Engineering)).then_some(engineering);
         } else if let Some(why) = super::navigate::kind_refused(m, engineering, &first.name) {
             return Err(why);

@@ -1508,18 +1508,20 @@ impl MapInputs<'_> {
         // drawing there (#1971): refused, whatever tool made it.
         let Some(drawing) = &self.engineering else { return Ok(()) };
         let placed = |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None && ds.coord_crs() != Crs::Engineering;
+        // A raster file can't hold a drawing's system yet (GeoTIFF refuses it), so one a tool or a
+        // plugin made would have a place, or none said.
         let made = match &result.output {
-            Output::Layer(ds) | Output::Update { dataset: ds, .. } => placed(ds).then_some(ds),
+            Output::Layer(ds) | Output::Update { dataset: ds, .. } => placed(ds).then_some(ds.name.as_str()),
             Output::Layers(outputs) => outputs.iter().find_map(|o| match o {
-                rustgis_analysis::OutputLayer::Vector(ds) if placed(ds) => Some(ds),
+                rustgis_analysis::OutputLayer::Vector(ds) if placed(ds) => Some(ds.name.as_str()),
+                rustgis_analysis::OutputLayer::Raster { name, .. } => Some(name.as_str()),
                 _ => None,
             }),
             Output::Selection { .. } | Output::Table(_) | Output::File { .. } => None,
         };
         match made {
-            Some(ds) => Err(format!(
-                "{drawing} is a local engineering drawing, with no place on the globe, and {} would have one: run a tool that works in the drawing's own plane",
-                ds.name
+            Some(name) => Err(format!(
+                "{drawing} is a local engineering drawing, with no place on the globe, and {name} would have one: run a tool that works in the drawing's own plane"
             )),
             None => Ok(()),
         }
@@ -9364,6 +9366,26 @@ mod replay_rollback_tests {
 #[cfg(test)]
 mod raster_input_tests {
     use super::*;
+
+    /// A raster file a tool or a plugin makes in a local engineering drawing's run would have a
+    /// place on the globe (a GeoTIFF can't hold the drawing's system): refused (#1971).
+    #[test]
+    fn a_raster_file_made_from_an_engineering_drawing_is_refused() {
+        let s = Session::new(crate::Project::default());
+        let raster = || rustgis_analysis::ToolResult {
+            output: Output::Layers(vec![rustgis_analysis::OutputLayer::Raster {
+                name: "Made".into(),
+                file_name: "made.tif".into(),
+                bytes: Vec::new(),
+            }]),
+            messages: Vec::new(),
+            losses: Vec::new(),
+        };
+        let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
+        assert!(inputs.hold_results(&mut raster()).is_ok());
+        let inputs = MapInputs { engineering: Some("Section".into()), ..inputs };
+        assert!(inputs.hold_results(&mut raster()).unwrap_err().contains("Made would have one"));
+    }
 
     #[test]
     fn lidar_grid_command_adds_both_models() {
