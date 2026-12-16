@@ -65,11 +65,12 @@ A drawing is never given a place on the globe:
   its metres; tools that work on the globe, and a run that mixes a drawing with georeferenced
   layers, are refused.
 - Exports keep its metres: GeoPackage, Shapefile, FlatGeobuf and CSV write it; GeoJSON, KML and
-  GPX, which hold longitude/latitude, are refused, as GeoTIFF is for a raster drawing for now.
+  GPX, which hold longitude/latitude, are refused, as are GeoParquet (which needs an EPSG code),
+  web pages, and GeoTIFF for a raster drawing for now.
 - What answers in longitude/latitude has none to give on a drawing's map: its centre and a
   drawing layer's extent are left out of the project's information (a layer gives its extent in
-  its own metres instead), and map links, bookmark files, Select by Radius and position
-  conversion are refused there.
+  its own metres instead), and map links, bookmark files, Select by Radius, Neighborhood Explorer
+  and position conversion are refused there.
 
 ## Coordinate system definitions
 
