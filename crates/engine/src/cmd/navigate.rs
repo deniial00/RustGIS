@@ -1168,6 +1168,10 @@ pub(crate) fn ground_at_zoom(zoom: f64, lat: f64) -> f64 {
 /// The map's centre (lon/lat) and MapLibre zoom (512-pixel tiles), whatever its projection;
 /// None when its centre is no place on Earth.
 pub(crate) fn view_of(map: &Map) -> Option<(Coord, f64)> {
+    // A local engineering drawing's map shows no place on Earth (#1971).
+    if map.projection == Projection::Engineering {
+        return None;
+    }
     let flat = map.flat();
     let c = flat.inverse(map.camera.center)?;
     let ground = map.camera.res * flat.ground_per_unit(map.camera.center);
@@ -1214,7 +1218,7 @@ pub(crate) fn go_to_view(
     };
     let ground = match zoom {
         Some(z) => ground_at_zoom(z, lonlat.y),
-        None => m.camera.res * flat.ground_per_unit(m.camera.center),
+        None => m.camera.res * if m.projection == Projection::Engineering { 1.0 } else { flat.ground_per_unit(m.camera.center) },
     };
     let mut camera = place_at(m, lonlat, ground).ok_or("that place is outside the map's projection")?;
     if let Some(b) = bearing {
@@ -1361,7 +1365,7 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
         !m.graticule
     });
     // A local engineering drawing's map has no latitudes, longitudes or grid zones (#1971).
-    if on && m.projection == Projection::Engineering {
+    if on && !m.graticule && m.projection == Projection::Engineering {
         return Err("a local engineering drawing's map has no place on the globe for a graticule".into());
     }
     m.graticule = on;
@@ -1471,9 +1475,13 @@ fn go_bookmark(s: &mut Session, p: &Value) -> CmdResult {
 /// Where camera `at` of map `from` is on map `to`: the same place and ground resolution; None
 /// where `to` can't show it.
 fn place_of(from: &Map, at: &rustgis_map::Camera, to: &Map) -> Option<rustgis_map::Camera> {
+    // A local engineering drawing's plane and the globe share no places (#1971).
+    if (from.projection == Projection::Engineering) != (to.projection == Projection::Engineering) {
+        return None;
+    }
     let flat = from.flat();
     let lonlat = flat.inverse(at.center)?;
-    let mut camera = place_at(to, lonlat, at.res * flat.ground_per_unit(at.center))?;
+    let mut camera = place_at(to, lonlat, at.res * from.plane_ground_per_unit(at.center))?;
     camera.set_bearing(at.bearing);
     camera.set_pitch(at.pitch);
     Some(camera)
@@ -1489,7 +1497,10 @@ fn place_at(map: &Map, lonlat: Coord, ground: f64) -> Option<rustgis_map::Camera
     let center = flat.forward_checked(lonlat)?;
     let mut camera = map.camera;
     camera.center = center;
-    camera.res = ground / flat.ground_per_unit(center).max(1e-9);
+    // (By the unnoted projection, as placing the camera places no data; a local engineering
+    // drawing's map in its own metres, #1971.)
+    let per_unit = if map.projection == Projection::Engineering { 1.0 } else { flat.ground_per_unit(center) };
+    camera.res = ground / per_unit.max(1e-9);
     camera.clamp();
     Some(camera)
 }
@@ -1541,6 +1552,10 @@ pub(crate) use rustgis_map::qgis::MAX_BOOKMARKS;
 pub(crate) fn bookmarks_file(map: &Map) -> Result<Vec<u8>, String> {
     if map.bookmarks.is_empty() {
         return Err("the map has no bookmarks; save one with New Bookmark".into());
+    }
+    // Its places are lon/lat, which a local engineering drawing's map has none of (#1971).
+    if map.projection == Projection::Engineering {
+        return Err("a local engineering drawing's map has no place on the globe for a bookmarks file".into());
     }
     let flat = map.flat();
     let marks: Vec<Value> = map
@@ -1765,6 +1780,8 @@ pub(crate) fn ready_map(m: &mut Map, engineering: bool) -> usize {
     if engineering {
         m.set_projection(Projection::Engineering);
         m.basemap = Basemap::Blank;
+        // Latitudes and longitudes it has none of; turning them on is refused (`graticule`).
+        m.graticule = false;
         std::mem::take(&mut m.tiles).len()
     } else {
         m.set_projection(Projection::WebMercator);

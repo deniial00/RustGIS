@@ -4499,8 +4499,10 @@ fn extruded_shapes_with(map: &mut Map, view: &View, standing: &Standing, env: &E
     // Only the features on the ground the view shows (grown by a moving drape's margin).
     let cull = view.camera.extent(view.width, view.height).padded(TILT_DRAPE_MARGIN, 0.0);
     let (flat, key) = (map.flat(), map.projection.code());
-    // Extrusion heights are metres on the map's body.
+    // Extrusion heights are metres on the map's body; a local engineering drawing's map is in its
+    // own metres (#1971).
     let body = map.body().ratio();
+    let engineering = map.projection == rustgis_map::Projection::Engineering;
     // Preserve the tighter footprint tolerance used for extruded walls and roofs.
     let tol = view.camera.res * rustgis_map::lod::EXTRUSION_THIN_PX;
     let mut order: Vec<usize> = (0..map.layers.len()).rev().collect();
@@ -4547,7 +4549,7 @@ fn extruded_shapes_with(map: &mut Map, view: &View, standing: &Standing, env: &E
             let Some(origin) = polys.iter().flatten().flatten().find(|c| c.is_finite()).copied() else { continue };
             let metres = x.metres_at(&layer.dataset, row, columns);
             let base_metres = x.base_metres_at(&layer.dataset, row, columns);
-            let per_unit = (flat.ground_per_unit(origin) * body).max(1e-9);
+            let per_unit = (if engineering { 1.0 } else { flat.ground_per_unit(origin) } * body).max(1e-9);
             let height = metres / per_unit;
             let base_height = base_metres / per_unit;
             // Off the ground the view shows, even by its top: a tall building just off screen
@@ -5354,8 +5356,10 @@ fn extrusions_tilted(
     let held = map.held_by_group(scale);
     let group_opacity = map.group_opacities();
     let (flat, key) = (map.flat(), map.projection.code());
-    // Heights are metres on the map's body.
+    // Heights are metres on the map's body; a local engineering drawing's map is in its own
+    // metres (#1971).
     let body = map.body().ratio();
+    let engineering = map.projection == rustgis_map::Projection::Engineering;
     let (_, fog) = tilt_sky(map);
     let mut order: Vec<usize> = (0..map.layers.len()).rev().collect();
     order.sort_by_key(|i| map.layers.get(*i).map_or(0, |l| l.priority));
@@ -5400,7 +5404,7 @@ fn extrusions_tilted(
                 &geoms,
                 &rows,
                 &x,
-                |c| flat.ground_per_unit(c) * body,
+                |c| if engineering { 1.0 } else { flat.ground_per_unit(c) } * body,
                 fog,
                 |r| styler.symbol(r),
             )
@@ -6510,6 +6514,8 @@ fn render_frame_attempt(
     };
     // Extrusion heights are metres on the map's body.
     let body = map.body().ratio();
+    // Ground metres per point at the centre, in a drawing's own metres on its map (#1971).
+    let ground_res = map_ground_res(view, map);
     // The terrain's water, drawn flat by Shaded Relief.
     let (lake_light, lake_pending) = relief_water(map, view, &labels_to, scale).map_or((None, false), |(w, p)| (Some(w), p));
     // Shore tiles the water's levels wait for: the relief is drawn again once they land.
@@ -7811,7 +7817,7 @@ fn render_frame_attempt(
                 if let Some(a) = aggregate {
                     if let Some(heat) = &a.heat {
                         let radius_px = if heat.metres {
-                            heat.drawn_radius() * view.pixels_per_point / (map_ground_res(view, &flat) * body)
+                            heat.drawn_radius() * view.pixels_per_point / (ground_res * body)
                         } else {
                             heat.drawn_radius() * ctx.ppp as f64
                         };
@@ -7843,7 +7849,7 @@ fn render_frame_attempt(
                     // they still draw on the ground.
                     drawn_here = false;
                 } else if let Some(x) = extrude.filter(|_| !matches!(labels_to, Labels::Shared)) {
-                    let px_per_m = view.pixels_per_point / (map_ground_res(view, &flat) * body);
+                    let px_per_m = view.pixels_per_point / (ground_res * body);
                     // The diagrams go over the extruded polygons (#1596): after the spool draws them
                     // all, or straight after these.
                     if let Some(spool) = &mut extrusions {
@@ -8398,7 +8404,7 @@ fn render_frame_attempt(
                     .extrusion
                     .as_ref()
                     .filter(|_| globe.is_none() && layer.geometry_type() == GeometryType::Polygon && !matches!(labels_to, Labels::Shared))
-                    .map(|x| (x, x.columns(ds_ptr), view.pixels_per_point / (map_ground_res(view, &flat) * body)));
+                    .map(|x| (x, x.columns(ds_ptr), view.pixels_per_point / (ground_res * body)));
                 let tilted_roofs = matches!(labels_to, Labels::Tilted(..));
                 // As the drawing has it: a row is classed for its stacked fills only where there are any.
                 let has_fills = layer.has_fills();
@@ -10602,8 +10608,8 @@ fn draw_icon(pm: &mut Canvas, icon: &PlacedIcon, ppp: f32) {
 }
 
 /// Metres on the ground per logical point at the view's centre.
-fn map_ground_res(view: &View, flat: &rustgis_map::projection::Flat) -> f64 {
-    (view.camera.res * flat.ground_per_unit(view.camera.center)).max(1e-9)
+fn map_ground_res(view: &View, map: &Map) -> f64 {
+    (view.camera.res * map.plane_ground_per_unit(view.camera.center)).max(1e-9)
 }
 
 pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode {
