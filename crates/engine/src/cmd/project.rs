@@ -1770,7 +1770,11 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
         "basemap": m.basemap.code(),
         "projection": m.projection.code(),
         "scale": m.scale().round(),
-        "center": {"lon": m.center_lonlat().x, "lat": m.center_lonlat().y},
+        // A local engineering drawing's map shows no place on the globe (#1971).
+        "center": (m.projection != rustgis_map::Projection::Engineering).then(|| {
+            let c = m.center_lonlat();
+            json!({"lon": c.x, "lat": c.y})
+        }),
         "extent": bbox(extent),
         "bearing": m.camera.bearing,
         "pitch": m.camera.pitch,

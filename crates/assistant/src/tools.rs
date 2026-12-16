@@ -431,7 +431,7 @@ fn draw_map(s: &mut Session, region: Option<[f64; 4]>, asked: (Option<f64>, Opti
     s.view_size = view_size;
     let (png, w, h) = drawn?;
     let m = s.map();
-    let c = m.center_lonlat();
+    let centre = centre_text(m);
     let smaller = if (w, h) != (asked_w, asked_h) {
         format!(", smaller than the {asked_w:.0} x {asked_h:.0} asked, to fit the {:.2} MB a picture may weigh", max as f64 / 1e6)
     } else {
@@ -439,7 +439,7 @@ fn draw_map(s: &mut Session, region: Option<[f64; 4]>, asked: (Option<f64>, Opti
     };
     let shown = match region {
         Some([west, south, east, north]) => format!("region {west}, {south}, {east}, {north} (west, south, east, north)"),
-        None => format!("centre {:.4}, {:.4} (lon, lat), scale 1:{:.0}", c.x, c.y, m.scale()),
+        None => format!("centre {centre}, scale 1:{:.0}", m.scale()),
     };
     let caption = format!("Map \"{}\", {} layers, {shown}, {w:.0} x {h:.0} px{smaller}.", m.name, m.layers.len());
     Ok((caption, png, w as u32, h as u32))
@@ -1624,18 +1624,27 @@ fn public_attribute_text(text: &str) -> String {
     }
 }
 
+/// Where the map is centred, as the model is told: longitude and latitude, or a local engineering
+/// drawing's own metres on its map, which shows no place on the globe (#1971).
+fn centre_text(m: &rustgis_engine::map::Map) -> String {
+    if m.projection == rustgis_engine::map::Projection::Engineering {
+        let c = m.camera.center;
+        return format!("{:.1}, {:.1} (local metres, no place on the globe)", c.x, c.y);
+    }
+    let c = m.center_lonlat();
+    format!("{:.4}, {:.4} (lon, lat)", c.x, c.y)
+}
+
 /// The map as the model sees it at the start of a request, including standalone tables.
 pub fn context(s: &Session) -> String {
     const LIST_LIMIT: usize = 60;
     let m = s.map();
-    let c = m.center_lonlat();
     let mut out = format!(
-        "Map \"{}\": basemap {}, projection {}, centre {:.4}, {:.4} (lon, lat), scale 1:{:.0}.",
+        "Map \"{}\": basemap {}, projection {}, centre {}, scale 1:{:.0}.",
         m.name,
         m.basemap.code(),
         m.projection.code(),
-        c.x,
-        c.y,
+        centre_text(m),
         m.scale()
     );
     if let Some(l) = s.active_layer.and_then(|id| m.layer(id)) {

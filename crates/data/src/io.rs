@@ -510,6 +510,7 @@ pub fn project(ds: &Dataset, crs: Crs) -> Result<Dataset> {
     if crs == from {
         return Ok(ds.clone());
     }
+    ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
     let to = from.to(crs).map_err(DataError::Format)?;
     out.features.with_geometry_rows(|rows| project_features(rows, &to))?;
@@ -538,6 +539,8 @@ fn project_leaving_out_placed(ds: &Dataset, crs: Crs) -> Result<(Dataset, usize,
     if crs == from {
         return Ok((ds.clone(), 0, None));
     }
+    // A local engineering drawing is written only in its own metres (#1971).
+    ds.engineering_line(crs).map_err(DataError::Format)?;
     let mut out = ds.clone();
     let to = from.to(crs).map_err(DataError::Format)?;
     crate::progress::begin(out.features.len());

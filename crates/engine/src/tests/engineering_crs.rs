@@ -210,6 +210,8 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     let mut s = Session::new(Project::default());
     add(&mut s, "Section", SECTION);
     assert!(s.run("map.convertPosition", &json!({"x": 10, "y": 5000000})).unwrap_err().contains("local engineering drawing"));
+    let camera = s.run("map.camera", &Value::Null).unwrap();
+    assert!(camera["lon"].is_null() && camera["lat"].is_null(), "{camera}");
     assert!(s.run("map.graticule", &json!({"on": true})).is_err());
     let asc = dir.file("dem.asc");
     std::fs::write(&asc, "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2 3\n4 -9999 6\n7 8 9000\nNODATA_value -9999\n")
@@ -233,6 +235,14 @@ fn an_engineering_file_is_read_whole_and_new_layers_take_the_project_system() {
     assert!(!l.is_streamed());
     assert_eq!(l.dataset.coord_crs(), Crs::Engineering);
     assert!(said_since(&s, mark).contains("read whole"), "{}", said_since(&s, mark));
+    // A layer with a place on the globe read in place goes to a map of its own.
+    let places = dir.file("places.geojson");
+    std::fs::write(&places, PLACES).unwrap();
+    let maps = s.project.maps.len();
+    s.run("layer.addData", &json!({"path": places, "stream": true})).unwrap();
+    assert_eq!((s.project.maps.len(), s.map().projection.clone()), (maps + 1, Projection::WebMercator));
+    assert!(s.map().layer_by_name("places").is_some_and(|l| l.is_streamed()));
+    s.project.active_map = maps - 1;
     let mark = s.notice_mark();
     s.run("project.coordinateSystem", &json!({"crs": r#"LOCAL_CS["Site"]"#})).unwrap();
     let said = s.notices_since(mark);

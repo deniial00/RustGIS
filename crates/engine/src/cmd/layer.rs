@@ -5182,6 +5182,8 @@ pub(crate) fn add_source_read(
         });
     }
     let empty_before = super::map_is_empty(s);
+    // Whether a layer read in place went to a map made ready for it, to be framed there (#1971).
+    let mut moved = false;
     let mut ids = Vec::new();
     // The map each of `ids` landed on (#1971).
     let mut landed: Vec<usize> = Vec::new();
@@ -5261,6 +5263,9 @@ pub(crate) fn add_source_read(
                 layer.shapefile_crs =
                     ps(p, "crs").map(str::trim).filter(|c| !c.is_empty()).map(rustgis_data::raster::Crs::parse_coded).transpose()?;
             }
+            // Read in place, it has a place on the globe (a drawing is read whole, above): never
+            // on a drawing's map (#1971), and framed on a map made for it.
+            moved |= super::navigate::map_for_system(s, rustgis_data::raster::Crs::LonLat, &name);
             let unique = unique_name(s, &name);
             for n in &info.notes {
                 s.say(n.clone().prefixed(&unique));
@@ -5383,7 +5388,7 @@ pub(crate) fn add_source_read(
         .map(|(id, m)| json!({"map": s.project.maps.get(*m).map(|m| m.name.as_str()), "layer": id}))
         .collect();
     let shown: Vec<u32> = ids.iter().zip(&landed).filter(|(_, m)| **m == here).map(|(id, _)| *id).collect();
-    if zoom.unwrap_or(empty_before) {
+    if zoom.unwrap_or(empty_before || moved) {
         s.zoom_to_layers(&shown, rustgis_map::ExtentOf::All);
     }
     if let Some(note) = attribute_note {
@@ -8604,7 +8609,9 @@ fn add_remote(s: &mut Session, p: &Value, url: &str, src: Box<dyn rustgis_data::
         ));
     }
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| info.name.clone());
-    let empty_before = super::map_is_empty(s);
+    // Never on a drawing's map; framed on a map made for it.
+    let moved = super::navigate::map_for_system(s, rustgis_data::raster::Crs::LonLat, &name);
+    let empty_before = moved || super::map_is_empty(s);
     let mut layer = rustgis_map::source::SourceLayer::from_path(url.to_string(), None, src);
     layer.columns = columns.unwrap_or_default();
     let unique = unique_name(s, &name);

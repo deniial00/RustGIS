@@ -892,11 +892,11 @@ impl Dataset {
             return Err(format!("{}: a layer read in place is held as its source is read", self.name));
         }
         // A local engineering drawing has no place on the globe, nor a georeferenced layer in it
-        // (#1971); a layer with no features yet has no places to move.
-        if let Some(e) = self.held_in.engineering_mismatch(crs)
-            && !self.features.is_empty()
-        {
-            return Err(format!("{}: {e}", self.name));
+        // (#1971); a layer with no places yet has none to move, and simply takes the system.
+        if self.held_in.engineering_mismatch(crs).is_some() {
+            self.engineering_line(crs)?;
+            self.held_in = crs;
+            return Ok(());
         }
         let to = self.held_in.to(crs)?;
         if !to.is_identity() {
@@ -1723,6 +1723,16 @@ impl Dataset {
         crs.to(raster::Crs::LonLat)
     }
 
+    /// Refused when its places would cross the line between a local engineering drawing and the
+    /// globe going into `crs` (#1971): one has no place in the other. A dataset with no places
+    /// (no features, or no geometry) crosses nothing.
+    pub fn engineering_line(&self, crs: raster::Crs) -> std::result::Result<(), String> {
+        match self.coord_crs().engineering_mismatch(crs) {
+            Some(e) if self.geometry_type != GeometryType::None && !self.features.is_empty() => Err(format!("{}: {e}", self.name)),
+            _ => Ok(()),
+        }
+    }
+
     /// The conversion of its own coordinates to the longitude/latitude the map draws through: its
     /// [`Dataset::lonlat_conversion`], and for a local engineering drawing (#1971) its metres laid
     /// on Web Mercator's plane, which name no place on the globe. Only for what is drawn, framed
@@ -1822,11 +1832,7 @@ impl Dataset {
             return self.in_lonlat();
         }
         // Not by the identity a drawing laid on Web Mercator's plane has with it (#1971).
-        if let Some(e) = self.coord_crs().engineering_mismatch(crs)
-            && !self.features.is_empty()
-        {
-            return Err(format!("{}: {e}", self.name));
-        }
+        self.engineering_line(crs)?;
         if self.coord_crs().to(crs)?.is_identity() {
             return Ok(Cow::Borrowed(self));
         }
