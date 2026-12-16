@@ -236,7 +236,10 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     assert!(info["center"].is_null() && info["extent"].is_null(), "{info}");
     let section = &info["layers"][0];
     assert_eq!((section["extent"].clone(), section["localExtent"].clone()), (Value::Null, json!([0.0, 5000000.0, 100.0, 5000100.0])));
+    assert!(!s.map().graticule);
     assert!(s.run("map.graticule", &json!({"on": true})).is_err());
+    // Its colour alone changes nothing drawn: allowed.
+    s.run("map.graticule", &json!({"color": "#336699"})).unwrap();
     let asc = dir.file("dem.asc");
     std::fs::write(&asc, "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2 3\n4 -9999 6\n7 8 9000\nNODATA_value -9999\n")
         .unwrap();

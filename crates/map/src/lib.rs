@@ -4527,10 +4527,14 @@ impl Map {
     /// Ground metres on the map's body per map unit at a point in map coordinates: 1 on a local
     /// engineering drawing's map, whose units are its metres.
     pub fn ground_per_unit(&self, at: Coord) -> f64 {
-        if self.projection == Projection::Engineering {
-            return 1.0;
-        }
-        self.flat().ground_per_unit(at) * self.body().ratio()
+        self.plane_ground_per_unit(at) * self.body().ratio()
+    }
+
+    /// The flat projection's ground metres per map unit at `at` ([`projection::Flat::ground_per_unit`]),
+    /// before the body's size: 1 on a local engineering drawing's map, whose plane is laid on Web
+    /// Mercator's but whose units are its own metres (#1971).
+    pub fn plane_ground_per_unit(&self, at: Coord) -> f64 {
+        if self.projection == Projection::Engineering { 1.0 } else { self.flat().ground_per_unit(at) }
     }
 
     /// Map scale denominator at the centre of view.
