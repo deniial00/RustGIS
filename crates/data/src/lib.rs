@@ -891,8 +891,11 @@ impl Dataset {
         if self.windowed && crs != self.held_in {
             return Err(format!("{}: a layer read in place is held as its source is read", self.name));
         }
-        // A local engineering drawing has no place on the globe, nor a georeferenced layer in it (#1971).
-        if let Some(e) = self.held_in.engineering_mismatch(crs) {
+        // A local engineering drawing has no place on the globe, nor a georeferenced layer in it
+        // (#1971); a layer with no features yet has no places to move.
+        if let Some(e) = self.held_in.engineering_mismatch(crs)
+            && !self.features.is_empty()
+        {
             return Err(format!("{}: {e}", self.name));
         }
         let to = self.held_in.to(crs)?;
@@ -1066,7 +1069,7 @@ impl Dataset {
     pub fn shown_conversion(&self) -> std::result::Result<raster::Reprojection, String> {
         match self.shown_through() {
             Some(map) => self.coord_crs().to_via(map, raster::Crs::LonLat),
-            None => self.lonlat_conversion(),
+            None => self.drawn_conversion(),
         }
     }
 
@@ -1666,7 +1669,7 @@ impl Dataset {
         let e = self.lonlat_extent_of(self.features.rows().filter_map(RowRef::geometry));
         // Not kept when the system can't be converted (empty, as nothing converts), which a later
         // look should try again.
-        if self.lonlat_conversion().is_ok() {
+        if self.drawn_conversion().is_ok() {
             self.features.keep_lonlat_extent(crs, generation, e);
         }
         e
@@ -1679,7 +1682,8 @@ impl Dataset {
     /// a place that can't be converted is left out; empty when its system can't be converted.
     /// A measure, not data placed: not a missing grid's loss ([`raster::Reprojection::unnoted`]).
     pub fn lonlat_extent_of<'a>(&self, geometries: impl Iterator<Item = &'a Geometry>) -> Extent {
-        let Ok(to) = self.lonlat_conversion().map(raster::Reprojection::unnoted) else { return Extent::EMPTY };
+        // Where the map draws them: a local engineering drawing's box frames it on its own map.
+        let Ok(to) = self.drawn_conversion().map(raster::Reprojection::unnoted) else { return Extent::EMPTY };
         if to.is_identity() {
             return geometries.fold(Extent::EMPTY, |e, g| e.union(&g.extent()));
         }
@@ -1708,9 +1712,25 @@ impl Dataset {
     /// The conversion of its own coordinates ([`Dataset::coord_crs`]) to longitude/latitude, for
     /// places taken from its geometry one by one, exact through WGS 84 whatever map it is shown
     /// on: the identity while they are longitude/latitude. Fails as [`raster::Crs::to`] does,
-    /// which longitude/latitude never does.
+    /// which longitude/latitude never does, and for a local engineering drawing, which has no
+    /// place on the globe (#1971): what is drawn of it goes through [`Dataset::drawn_conversion`].
     pub fn lonlat_conversion(&self) -> std::result::Result<raster::Reprojection, String> {
-        self.coord_crs().to(raster::Crs::LonLat)
+        let crs = self.coord_crs();
+        if let Some(e) = crs.engineering_mismatch(raster::Crs::LonLat) {
+            return Err(e);
+        }
+        crs.to(raster::Crs::LonLat)
+    }
+
+    /// The conversion of its own coordinates to the longitude/latitude the map draws through: its
+    /// [`Dataset::lonlat_conversion`], and for a local engineering drawing (#1971) its metres laid
+    /// on Web Mercator's plane, which name no place on the globe. Only for what is drawn, framed
+    /// or hit on its own map, and measures read back on that plane: never a place given out.
+    pub fn drawn_conversion(&self) -> std::result::Result<raster::Reprojection, String> {
+        match self.coord_crs() {
+            raster::Crs::Engineering => raster::Crs::Engineering.to(raster::Crs::LonLat),
+            _ => self.lonlat_conversion(),
+        }
     }
 
     /// `m` of one of its geometries on the WGS 84 ellipsoid, measured in longitude/latitude

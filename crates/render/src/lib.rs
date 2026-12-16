@@ -4848,7 +4848,7 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
         let mut here: Vec<(f64, UprightMarker)> = Vec::new();
         // Boxes in longitude/latitude for the view distance, from the dataset's own coordinates:
         // none is drawn when they can't be converted, as `within_view_distance` draws none.
-        let to_lonlat = clip.and_then(|_| layer.dataset.lonlat_conversion().ok());
+        let to_lonlat = clip.and_then(|_| layer.dataset.drawn_conversion().ok());
         let selected_rows = layer.selection_mask();
         for (row, g) in layer.projected_cache().iter().enumerate() {
             if rows.get(row) != Some(&true) {
@@ -11072,7 +11072,7 @@ fn guides_of(
     }
     // Read in longitude/latitude, as the lines labels are square to; those whose extent misses the
     // view's, in the layer's own system, aren't (the whole world on the globe).
-    let Ok(to) = layer.dataset.lonlat_conversion() else { return guides };
+    let Ok(to) = layer.dataset.drawn_conversion() else { return guides };
     let reach = layer.dataset.extent_from_lonlat(&view_lonlat(map, ctx.view)).padded(0.05, 0.0);
     for (row, r) in features.rows().enumerate() {
         let Some(g) = r.geometry().filter(|g| g.extent().intersects(&reach)) else { continue };

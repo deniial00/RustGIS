@@ -1458,6 +1458,9 @@ struct MapInputs<'a> {
     /// The system the tool works in ([`work_system`]): the one its inputs are given in and its
     /// outputs are made in.
     work: Crs,
+    /// The first of its inputs that is a local engineering drawing (#1971), when one is: what the
+    /// tool makes from it has no place on the globe either ([`MapInputs::hold_results`]).
+    engineering: Option<String>,
     /// The layers (by lowercase name) it reads only the attributes of, read as they are
     /// ([`attributes_only`]).
     unread: std::collections::HashSet<String>,
@@ -1498,6 +1501,31 @@ impl MapInputs<'_> {
     /// the project is; one with a place it can't hold stays in longitude/latitude, said. Tables
     /// have no coordinates to hold.
     fn hold_results(&self, result: &mut rustgis_analysis::ToolResult) -> Result<(), String> {
+        self.hold_in_work(result)?;
+        // A layer made from a local engineering drawing with a place on the globe would put the
+        // drawing there (#1971): refused, whatever tool made it.
+        let Some(drawing) = &self.engineering else { return Ok(()) };
+        let placed = |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None && ds.coord_crs() != Crs::Engineering;
+        let made = match &result.output {
+            Output::Layer(ds) | Output::Update { dataset: ds, .. } => placed(ds).then_some(ds),
+            Output::Layers(outputs) => outputs.iter().find_map(|o| match o {
+                rustgis_analysis::OutputLayer::Vector(ds) if placed(ds) => Some(ds),
+                _ => None,
+            }),
+            Output::Selection { .. } | Output::Table(_) | Output::File { .. } => None,
+        };
+        match made {
+            Some(ds) => Err(format!(
+                "{drawing} is a local engineering drawing, with no place on the globe, and {} would have one: run a tool that works in the drawing's own plane",
+                ds.name
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// [`MapInputs::hold_results`] without the engineering check: each result held in the
+    /// system the run worked in.
+    fn hold_in_work(&self, result: &mut rustgis_analysis::ToolResult) -> Result<(), String> {
         // An update writes back into the window the map holds of a streamed layer, which may not
         // have the stored geometry of a feature read without it: refused, rather than lost.
         if let Output::Update { layer, .. } = &result.output
@@ -1534,6 +1562,14 @@ impl MapInputs<'_> {
                         why.get_or_insert((ds.name.clone(), reason));
                     }
                     Ok(()) => {}
+                },
+                // A plugin's result in a local engineering drawing's run is in its metres unless it
+                // names another system, which it can't hold (#1971).
+                (Crs::Engineering, _) => match ds.crs {
+                    Some(c) if c != Crs::Engineering => {
+                        return Err(format!("{}: {}", ds.name, Crs::Engineering.engineering_mismatch(c).unwrap_or_default()));
+                    }
+                    _ => (ds.held_in, ds.crs) = (Crs::Engineering, Some(Crs::Engineering)),
                 },
                 (work, _) => ds.held_in = work,
             }
@@ -1733,7 +1769,8 @@ fn inputs_of<'a>(
         }
     }
     let mut left_out_whole = std::collections::HashSet::new();
-    let (work, unread) = work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
+    let (work, unread, engineering) =
+        work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
     let mut rows = env_inputs(&snap.map, &full, &snap.env, params)?;
     narrow_to_queries(&snap.map, spec, params, &full, &mut rows, &mut messages, &mut losses)?;
     check_pending_overviews(&snap.map, spec, params, tiled)?;
@@ -1750,6 +1787,7 @@ fn inputs_of<'a>(
         rows,
         loaded: full,
         work,
+        engineering,
         left_out_whole,
         unread,
         messages,
@@ -2648,8 +2686,9 @@ fn attributes_only(
 /// longitude/latitude. An input with a place that system can't hold has the run work in
 /// longitude/latitude instead, and a message says so (the conversions made for the first attempt
 /// are dropped then, and the inputs read again in longitude/latitude, a feature with a place
-/// that has none there either read without its geometry, [`inputs_in`]). Returns the system
-/// and the keys of the inputs read in their own coordinates for attributes alone.
+/// that has none there either read without its geometry, [`inputs_in`]). Returns the system,
+/// the keys of the inputs read in their own coordinates for attributes alone, and the first input
+/// that is a local engineering drawing ([`refuse_engineering_mix`]).
 fn work_inputs(
     map: &rustgis_map::Map,
     tables: &[crate::project::Table],
@@ -2659,7 +2698,7 @@ fn work_inputs(
     messages: &mut Vec<String>,
     losses: &mut Vec<LossMessage>,
     left_out_whole: &mut std::collections::HashSet<String>,
-) -> Result<(Crs, std::collections::HashSet<String>), String> {
+) -> Result<(Crs, std::collections::HashSet<String>, Option<String>), String> {
     // A loss with its code; the rest as messages.
     let mut say = |said: Vec<rustgis_data::loss::Note>| {
         for note in said {
@@ -2671,13 +2710,13 @@ fn work_inputs(
     };
     let work = work_system(map, spec, params, full);
     let mut unread = attributes_only(map, tables, spec, params);
-    refuse_engineering_mix(map, spec, params, full, work, &unread)?;
+    let engineering = refuse_engineering_mix(map, spec, params, full, work, &unread)?;
     if work != Crs::LonLat {
         match inputs_in(map, tables, spec, params, full, work, &unread, left_out_whole) {
             Ok((converted, said)) => {
                 full.extend(converted);
                 say(said);
-                return Ok((work, unread));
+                return Ok((work, unread, engineering));
             }
             // A local engineering drawing has no place in longitude/latitude to fall back on: an
             // input it can't take is the run's error (#1971).
@@ -2703,14 +2742,14 @@ fn work_inputs(
     let (converted, said) = inputs_in(map, tables, spec, params, full, Crs::LonLat, &unread, left_out_whole)?;
     full.extend(converted);
     say(said);
-    Ok((Crs::LonLat, unread))
+    Ok((Crs::LonLat, unread, engineering))
 }
 
 /// Refuses a built-in tool's run that would take a local engineering drawing for a place on the
 /// globe (#1971): one combining it with a georeferenced input, or one working on the globe (in
 /// longitude/latitude, or measuring on the WGS 84 ellipsoid). A plugin's tool is given it in its
 /// own metres instead (`rustgis_plugins::tools`). Inputs read for their attributes alone
-/// (`unread`) don't count.
+/// (`unread`) don't count. The first input that is a drawing, vector or raster, when one is.
 fn refuse_engineering_mix(
     map: &rustgis_map::Map,
     spec: Option<&rustgis_analysis::ToolSpec>,
@@ -2718,9 +2757,9 @@ fn refuse_engineering_mix(
     full: &std::collections::HashMap<String, Dataset>,
     work: Crs,
     unread: &std::collections::HashSet<String>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     use rustgis_analysis::ParamKind as K;
-    let Some(spec) = spec.filter(|t| rustgis_plugins::split_id(t.id).is_none()) else { return Ok(()) };
+    let Some(spec) = spec.filter(|t| rustgis_plugins::split_id(t.id).is_none()) else { return Ok(None) };
     // The first engineering input, whether one is a vector layer, and the first georeferenced one.
     let (mut engineering, mut vector, mut georeferenced) = (None::<&str>, false, None::<&str>);
     for p in spec.params {
@@ -2761,7 +2800,7 @@ fn refuse_engineering_mix(
             }
         }
     }
-    let Some(eng) = engineering else { return Ok(()) };
+    let Some(eng) = engineering else { return Ok(None) };
     if let Some(other) = georeferenced {
         return Err(format!(
             "{}: {eng} is a local engineering drawing, with no place on the globe, and {other} is georeferenced: a tool can't combine them",
@@ -2775,7 +2814,7 @@ fn refuse_engineering_mix(
             spec.name
         ));
     }
-    Ok(())
+    Ok(Some(eng.to_string()))
 }
 
 /// Copies of the layers a tool reads converted into `work`, by lowercase name: those read whole

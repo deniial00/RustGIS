@@ -64,8 +64,9 @@ pub(super) fn run_with_budget(inp: &dyn Inputs, p: &Json, ds: &Dataset, budget: 
     fields.extend(added);
 
     // Convert the layer's own coordinates to longitude/latitude for WGS 84 geodesic length
-    // measurement, as Calculate Geometry Attributes does.
-    let to = ds.lonlat_conversion()?;
+    // measurement, as Calculate Geometry Attributes does; a local engineering drawing is measured
+    // on its own plane instead (`geodesic_line_length_m`).
+    let to = ds.drawn_conversion()?;
 
     // Group row indices by dissolve field value without copying input geometries.
     let mut groups: Vec<(Value, Vec<usize>)> = Vec::new();

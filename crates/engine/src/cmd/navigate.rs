@@ -111,19 +111,13 @@ pub fn commands() -> Vec<C> {
             if let Some(why) = projection_refused(m, &next) {
                 return Err(why);
             }
-            // Made a local engineering drawing's map: its web tiles are places on the globe (#1971).
-            let tiles = if next == Projection::Engineering && m.projection != Projection::Engineering {
-                m.basemap = Basemap::Blank;
-                std::mem::take(&mut m.tiles).len()
-            } else {
-                0
-            };
+            // Made a local engineering drawing's map: its web basemap's tiles are places on the
+            // globe (#1971; tiles that are data refuse it, `projection_refused`).
+            let tiles = if next == Projection::Engineering && m.projection != Projection::Engineering { ready_map(m, true) } else { 0 };
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
-            if tiles > 0 {
-                let map = s.map().name.clone();
-                s.notify(format!("Map '{map}': {tiles} web tile layer(s) removed, which have no place on a local engineering drawing's map"), false);
-            }
+            let map = m.name.clone();
+            say_tiles_removed(s, &map, tiles);
             // Frames on this map now centred where its projection can't show the centre (a pole
             // on Web Mercator) are drawn centred elsewhere: one counted notice for them all (#2684).
             // Said only when the projection changed: setting it again changes no frame.
@@ -1016,6 +1010,10 @@ fn convert_position(s: &mut Session, p: &Value) -> CmdResult {
             .filter(|d| d.fract() == 0.0 && (0.0..=5.0).contains(d))
             .ok_or("digits must be a whole number from 0 (100 km) to 5 (1 m)")? as u8,
     };
+    // Every form it gives is a place on the globe, where a local engineering drawing has none (#1971).
+    if s.map().projection == Projection::Engineering || ps(p, "crs").is_some_and(rustgis_data::raster::Crs::names_engineering) {
+        return Err("Convert Position gives places on the globe, where a local engineering drawing has none".into());
+    }
     let (c, notice) = typed_place(s.map(), p, false)?;
     // Degrees to 1e-9 (under a millimeter), so text in degrees, minutes and seconds doesn't come
     // back as -74.00600000000001; adding 0.0 turns a -0.0 from a tiny negative into 0. Every form
@@ -1324,6 +1322,9 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
         Some(Value::String(c)) => {
             let read =
                 rustgis_data::raster::Crs::parse_coded(c.trim()).map_err(|e| rustgis_data::error::ErrorCode::with_context(&e, "crs"))?;
+            if read == rustgis_data::raster::Crs::Engineering {
+                return Err(super::ENGINEERING_GRID.into());
+            }
             if read.is_geographic() {
                 return Err(format!(
                     "crs: {} is geographic; a measured grid needs a projected system (\"degrees\" draws latitudes and longitudes)",
@@ -1352,13 +1353,18 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
     let set = kind.is_some() || crs.is_some();
     // Only the lines' place or color given: shown or hidden as it was.
     let styled = on_top.is_some() || color.is_some();
-    m.graticule = super::b(p, "on").unwrap_or(if set {
+    let on = super::b(p, "on").unwrap_or(if set {
         true
     } else if styled {
         m.graticule
     } else {
         !m.graticule
     });
+    // A local engineering drawing's map has no latitudes, longitudes or grid zones (#1971).
+    if on && m.projection == Projection::Engineering {
+        return Err("a local engineering drawing's map has no place on the globe for a graticule".into());
+    }
+    m.graticule = on;
     m.graticule_type = kind_after;
     if let Some(c) = crs {
         m.graticule_crs = c;
@@ -1699,21 +1705,26 @@ pub(crate) fn add_map(s: &mut Session, base: &str) -> String {
 }
 
 /// The system a layer's coordinates are in, when it has a place to be drawn: a vector layer with
-/// geometry, or a georeferenced raster.
+/// geometry, or a georeferenced raster; one not read yet (from a layer file) by the system it is
+/// to be read in, when that is a local engineering drawing's.
 pub(crate) fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
-        Some(r) => r.data.as_ref().filter(|d| d.georeferenced).map(|d| d.crs),
+        Some(r) => match &r.data {
+            Some(d) => d.georeferenced.then_some(d.crs),
+            None => {
+                r.crs.as_deref().filter(|t| rustgis_data::raster::Crs::names_engineering(t)).map(|_| rustgis_data::raster::Crs::Engineering)
+            }
+        },
         None => (l.dataset.geometry_type != rustgis_data::GeometryType::None).then(|| l.dataset.coord_crs()),
     }
 }
 
 /// Whether `map` holds a layer in a local engineering system, and whether it holds one with a
-/// place on the globe (#1971).
+/// place on the globe (#1971), web tiles that are data counting as such.
 fn engineering_and_georeferenced(map: &Map) -> (bool, bool) {
-    map.layers
-        .iter()
-        .filter_map(layer_system)
-        .fold((false, false), |(e, g), crs| if crs == rustgis_data::raster::Crs::Engineering { (true, g) } else { (e, true) })
+    map.layers.iter().filter_map(layer_system).fold((false, super::holds_tile_data(map)), |(e, g), crs| {
+        if crs == rustgis_data::raster::Crs::Engineering { (true, g) } else { (e, true) }
+    })
 }
 
 /// Why `map` can't take a layer in a local engineering system (`engineering`) or one with a place
@@ -1732,16 +1743,26 @@ pub(crate) fn kind_refused(map: &Map, engineering: bool, name: &str) -> Option<S
 }
 
 /// Readies `map` for layers of one kind (#1971): a local engineering drawing's map (`engineering`)
-/// on blank paper without the web tiles, which are places on the globe; else Web Mercator's on the
-/// paper basemap.
-pub(crate) fn ready_map(m: &mut Map, engineering: bool) {
+/// on blank paper without its web basemap's tiles, which are places on the globe (a map holding
+/// tiles that are data is never readied for a drawing: [`kind_refused`]); else Web Mercator's on
+/// the paper basemap. How many tile layers it removed, for [`say_tiles_removed`].
+pub(crate) fn ready_map(m: &mut Map, engineering: bool) -> usize {
     if engineering {
         m.set_projection(Projection::Engineering);
         m.basemap = Basemap::Blank;
-        m.tiles.clear();
+        std::mem::take(&mut m.tiles).len()
     } else {
         m.set_projection(Projection::WebMercator);
         m.basemap = Basemap::Paper;
+        0
+    }
+}
+
+/// Says that `n` web basemap tile layers left map `map` as it became a local engineering
+/// drawing's ([`ready_map`]).
+pub(crate) fn say_tiles_removed(s: &mut Session, map: &str, n: usize) {
+    if n > 0 {
+        s.notify(format!("Map '{map}': {n} web tile layer(s) removed, which have no place on a local engineering drawing's map"), false);
     }
 }
 
@@ -1773,18 +1794,19 @@ pub(crate) fn map_for_system(s: &mut Session, system: rustgis_data::raster::Crs,
     if engineering == (s.map().projection == Projection::Engineering) {
         return false;
     }
-    let switch = |s: &mut Session| ready_map(s.map_mut(), engineering);
     if super::map_is_empty(s) {
-        switch(s);
+        let n = ready_map(s.map_mut(), engineering);
+        let map = s.map().name.clone();
+        say_tiles_removed(s, &map, n);
         if engineering {
-            let map = s.map().name.clone();
             s.notify(format!("Map '{map}' shows {name}, a local engineering drawing: no basemap, coordinates in metres"), false);
         }
         return true;
     }
     let old = s.map().name.clone();
     let map = add_map(s, name);
-    switch(s);
+    // A map made for it: what it starts with is no one's to lose.
+    ready_map(s.map_mut(), engineering);
     s.notify(
         if engineering {
             format!("{name} is a local engineering drawing, with no place on the globe, so it was added to a new map, '{map}'")
