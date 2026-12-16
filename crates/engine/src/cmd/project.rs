@@ -1723,7 +1723,7 @@ pub fn layer_description_with_fields(layer: &rustgis_map::Layer, fields: Option<
         description
     };
     // A local engineering drawing has no place on the globe (#1971): its box is in its own metres.
-    if super::navigate::layer_system(layer) == Some(rustgis_data::raster::Crs::Engineering) {
+    if super::navigate::placed_system(layer) == Some(rustgis_data::raster::Crs::Engineering) {
         let own = match layer.raster.as_ref().and_then(|r| r.data.as_ref()) {
             Some(d) => d.extent(),
             None => layer.dataset.extent(),
@@ -1800,7 +1800,7 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                     // Read in place: the source's whole extent, as the tool describes, not what a
                     // zoom measured last.
                     // (None for a local engineering drawing, which has no place on the globe.)
-                    let placed = super::navigate::layer_system(l) != Some(rustgis_data::raster::Crs::Engineering);
+                    let placed = super::navigate::placed_system(l) != Some(rustgis_data::raster::Crs::Engineering);
                     let shown = placed.then(|| bbox(if l.is_streamed() { l.extent() } else { l.shown_extent() }));
                     o.insert("shownExtent".into(), json!(shown));
                     if l.is_streamed() {

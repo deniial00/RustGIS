@@ -1212,19 +1212,24 @@ pub(crate) fn go_to_view(
     pitch: Option<f64>,
 ) -> Result<(), String> {
     let m = s.map();
-    if m.projection == Projection::Engineering && (center.is_some() || zoom.is_some()) {
-        return Err("a local engineering drawing's map has no place on the globe to go to".into());
-    }
-    let flat = m.flat().unnoted();
-    let lonlat = match center {
-        Some(c) => c,
-        None => flat.inverse(m.camera.center).ok_or("the view shows no part of the Earth")?,
+    let mut camera = if m.projection == Projection::Engineering {
+        if center.is_some() || zoom.is_some() {
+            return Err("a local engineering drawing's map has no place on the globe to go to".into());
+        }
+        // Only turned or tilted, where it is.
+        m.camera
+    } else {
+        let flat = m.flat().unnoted();
+        let lonlat = match center {
+            Some(c) => c,
+            None => flat.inverse(m.camera.center).ok_or("the view shows no part of the Earth")?,
+        };
+        let ground = match zoom {
+            Some(z) => ground_at_zoom(z, lonlat.y),
+            None => m.camera.res * flat.ground_per_unit(m.camera.center),
+        };
+        place_at(m, lonlat, ground).ok_or("that place is outside the map's projection")?
     };
-    let ground = match zoom {
-        Some(z) => ground_at_zoom(z, lonlat.y),
-        None => m.camera.res * if m.projection == Projection::Engineering { 1.0 } else { flat.ground_per_unit(m.camera.center) },
-    };
-    let mut camera = place_at(m, lonlat, ground).ok_or("that place is outside the map's projection")?;
     if let Some(b) = bearing {
         camera.set_bearing(b);
     }
@@ -1729,7 +1734,7 @@ pub(crate) fn add_map(s: &mut Session, base: &str) -> String {
 
 /// The system a layer's coordinates are in, when it has a place to be drawn: a vector layer with
 /// geometry, or a raster ([`raster_system`]).
-pub(crate) fn layer_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
+pub(crate) fn placed_system(l: &rustgis_map::Layer) -> Option<rustgis_data::raster::Crs> {
     match &l.raster {
         Some(r) => raster_system(r),
         None => (l.dataset.geometry_type != rustgis_data::GeometryType::None).then(|| l.dataset.coord_crs()),
@@ -1752,7 +1757,7 @@ pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data
 /// Whether `map` holds a layer in a local engineering system, and whether it holds one with a
 /// place on the globe (#1971), web tiles that are data counting as such.
 fn engineering_and_georeferenced(map: &Map) -> (bool, bool) {
-    map.layers.iter().filter_map(layer_system).fold((false, super::holds_tile_data(map)), |(e, g), crs| {
+    map.layers.iter().filter_map(placed_system).fold((false, super::holds_tile_data(map)), |(e, g), crs| {
         if crs == rustgis_data::raster::Crs::Engineering { (true, g) } else { (e, true) }
     })
 }
