@@ -3008,7 +3008,7 @@ pub(crate) fn text_graphic_at(app: &RustGisApp, ctx: &egui::Context, rect: Rect,
 /// coordinates can't be given in longitude/latitude, as `Layer::projected_in` draws none.
 fn drawn_rows_in_view(map: &rustgis_engine::map::Map, l: &rustgis_engine::map::Layer, scale: f64) -> Vec<bool> {
     let mut rows = l.drawn_rows(scale);
-    if l.dataset.lonlat_conversion().is_err() {
+    if l.dataset.drawn_conversion().is_err() {
         rows.fill(false);
         return rows;
     }

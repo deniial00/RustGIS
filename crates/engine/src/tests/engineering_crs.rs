@@ -179,7 +179,47 @@ fn a_plugin_tool_takes_an_engineering_drawing() {
     let ran = s.run("gp.run", &json!({"tool": "plugin:eng-engineering-tool/m", "params": {"input": "Section"}}));
     rustgis_plugins::unload("eng-engineering-tool");
     ran.unwrap();
-    assert_eq!(s.map().layer_by_name("Made").unwrap().dataset.coord_crs(), Crs::Engineering);
+    let made = &s.map().layer_by_name("Made").unwrap().dataset;
+    assert_eq!((made.coord_crs(), made.crs), (Crs::Engineering, Some(Crs::Engineering)));
+}
+
+/// What would give a drawing a place on the globe is refused: a position, a grid, a tool's
+/// result made in longitude/latitude from it.
+#[test]
+fn an_engineering_drawing_is_given_no_place_on_the_globe() {
+    let dir = Dir::new("globe");
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    assert!(s.run("map.convertPosition", &json!({"x": 10, "y": 5000000})).unwrap_err().contains("local engineering drawing"));
+    assert!(s.run("map.graticule", &json!({"on": true})).is_err());
+    let asc = dir.file("dem.asc");
+    std::fs::write(&asc, "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2 3\n4 -9999 6\n7 8 9000\nNODATA_value -9999\n")
+        .unwrap();
+    s.run("layer.addData", &json!({"path": asc, "crs": "ENGINEERING"})).unwrap();
+    let error = s.run("gp.run", &json!({"tool": "checkDem", "params": {"input": "dem"}})).unwrap_err();
+    assert!(error.contains("no place on the globe"), "{error}");
+}
+
+/// A drawing in a file read in place is read whole, in its own metres; an ENGINEERING project
+/// default holds new empty layers in it, and a unitless LOCAL_CS typed for it is said.
+#[test]
+fn an_engineering_file_is_read_whole_and_new_layers_take_the_project_system() {
+    let dir = Dir::new("whole");
+    let path = dir.file("section.geojson");
+    std::fs::write(&path, SECTION).unwrap();
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
+    let l = s.map().layer_by_name("section").unwrap();
+    assert!(!l.is_streamed());
+    assert_eq!(l.dataset.coord_crs(), Crs::Engineering);
+    assert!(said_since(&s, mark).contains("read whole"), "{}", said_since(&s, mark));
+    let mark = s.notice_mark();
+    s.run("project.coordinateSystem", &json!({"crs": r#"LOCAL_CS["Site"]"#})).unwrap();
+    let said = s.notices_since(mark);
+    assert!(said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::AssumedEngineeringCrs)), "{said:?}");
+    s.run("layer.template", &json!({"template": "points", "name": "Pegs"})).unwrap();
+    assert_eq!(s.map().layer_by_name("Pegs").unwrap().dataset.coord_crs(), Crs::Engineering);
 }
 
 /// Gridded in its own metres, an engineering drawing stays one: not gridded in degrees, nor
@@ -234,6 +274,14 @@ fn every_way_onto_a_map_keeps_the_kinds_apart() {
     add(&mut s, "Section", SECTION);
     let drawing = s.project.active_map;
     assert!(s.run("map.viewMode", &json!({"mode": "global"})).unwrap_err().contains("local engineering drawing"));
+    // Tiles that are data have a place on the globe: a map holding them isn't made a drawing's.
+    s.project.active_map = world;
+    let overlay = rustgis_map::TileLayer::new("Parcels", rustgis_map::TileKind::PmTiles, "https://tile.example/parcels.pmtiles");
+    s.run("map.new", &json!({"name": "Overlay"})).unwrap();
+    s.map_mut().tiles.push(overlay);
+    assert!(s.run("map.projection", &json!({"type": "engineering"})).is_err());
+    assert_eq!(s.map().tiles.len(), 1);
+    s.project.active_map = drawing;
     // A layer file of the drawing, added on the world map, goes to a map of its own.
     let file = dir.file("section.rgislyr");
     s.run("layer.save", &json!({"layer": "Section", "path": file})).unwrap();
@@ -258,7 +306,7 @@ fn every_way_onto_a_map_keeps_the_kinds_apart() {
     assert!(error.contains("of the other kind"), "{error}");
     assert!(s.run("select.byRadius", &json!({"lon": 0, "lat": 0, "radius": 10})).is_ok());
     s.project.active_map = drawing;
-    assert!(s.run("select.byRadius", &json!({"lon": 0, "lat": 0, "radius": 10})).unwrap_err().contains("Select by Location"));
+    assert!(s.run("select.byRadius", &json!({"lon": 0, "lat": 0, "radius": 10})).unwrap_err().contains("Select Layer By Location"));
 }
 
 #[test]

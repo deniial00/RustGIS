@@ -455,7 +455,9 @@ fn layers_of(s: &Session) -> Value {
                     "geometry": format!("{:?}", l.dataset.geometry_type), "features": l.feature_count(),
                     "loaded": l.dataset.features.len(), "streamed": l.is_streamed(),
                     "selected": l.selection.len(), "active": Some(l.id) == active,
-                    "extent": super::project::bbox(l.extent()), "transparency": super::project::percent(l.transparency),
+                    // A local engineering drawing has no place on the globe to give a box of (#1971).
+                    "extent": (layer_crs(l) != Some(rustgis_data::raster::Crs::Engineering)).then(|| super::project::bbox(l.extent())),
+                    "transparency": super::project::percent(l.transparency),
                     "crs": layer_crs(l).map(crs_name),
                     "group": s.map().group_of(l.id).map(|g| g.name.as_str()),
                     "fields": l.dataset.fields.iter().map(|f| json!({"name": f.name, "type": format!("{:?}", f.ty)})).collect::<Vec<_>>(),
@@ -1342,8 +1344,9 @@ fn seen(s: &mut Session, view: &Value) -> Seen {
 /// The view as `host.view` answers it.
 fn view_of(s: &Session) -> Value {
     let c = &s.map().camera;
-    let center = c.center_lonlat();
-    json!({"center": [center.x, center.y], "scale": c.scale(), "projection": s.map().projection.code(), "bearing": c.bearing, "pitch": c.pitch})
+    // A local engineering drawing's map shows no place on the globe (#1971).
+    let center = (s.map().projection != rustgis_map::Projection::Engineering).then(|| c.center_lonlat()).map(|c| [c.x, c.y]);
+    json!({"center": center, "scale": c.scale(), "projection": s.map().projection.code(), "bearing": c.bearing, "pitch": c.pitch})
 }
 
 impl Session {

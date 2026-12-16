@@ -192,7 +192,7 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
                 first.name, other.name
             ));
         }
-        if !m.layers.iter().any(|l| super::navigate::layer_system(l).is_some()) {
+        if !m.layers.iter().any(|l| super::navigate::layer_system(l).is_some()) && !super::holds_tile_data(m) {
             ready = (engineering != (m.projection == rustgis_map::Projection::Engineering)).then_some(engineering);
         } else if let Some(why) = super::navigate::kind_refused(m, engineering, &first.name) {
             return Err(why);
@@ -226,9 +226,10 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
         None => m.layers.get(usize::try_from(to.unwrap_or(0)).unwrap_or(usize::MAX)).map(|l| l.id),
     };
     let m = s.project.maps.get_mut(mi).ok_or("no such map")?;
-    if let Some(engineering) = ready {
-        super::navigate::ready_map(m, engineering);
-    }
+    let removed = ready.map_or(0, |engineering| super::navigate::ready_map(m, engineering));
+    let name = m.name.clone();
+    super::navigate::say_tiles_removed(s, &name, removed);
+    let m = s.project.maps.get_mut(mi).ok_or("no such map")?;
     let mut new_ids: HashMap<u32, u32> = HashMap::new();
     // Each pasted layer's name as copied, in drawing order, to find masks by.
     let mut copied: Vec<(String, u32)> = Vec::new();

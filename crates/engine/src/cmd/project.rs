@@ -1503,9 +1503,9 @@ fn coordinate_system(s: &mut Session, p: &Value) -> CmdResult {
         None => s.project.coordinate_system,
         Some(Value::Null) => None,
         Some(Value::String(t)) if t.trim().is_empty() => None,
-        Some(Value::String(t)) => {
-            Some(rustgis_data::raster::Crs::parse_coded(super::within("crs", "a coordinate system", t, 64 * 1024)?.as_str())?)
-        }
+        // What reading it assumed is said, as for any command's crs (a unitless LOCAL_CS read in
+        // metres, #1971).
+        Some(Value::String(t)) => Some(super::parse_crs(s, super::within("crs", "a coordinate system", t, 64 * 1024)?.as_str())?),
         Some(_) => {
             return Err(
                 rustgis_data::error::ErrorCode::InvalidParameter.message("crs is a coordinate system's code, WKT or PROJ string, or null")

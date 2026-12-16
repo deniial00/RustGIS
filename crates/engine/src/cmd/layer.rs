@@ -5286,6 +5286,8 @@ pub(crate) fn add_source_read(
     }
     let empty_before = super::map_is_empty(s);
     let mut ids = Vec::new();
+    // The map each of `ids` landed on (#1971).
+    let mut landed: Vec<usize> = Vec::new();
     let mut streamed = false;
     let mut features = 0u64;
     let fields = chosen_fields(p)?;
@@ -5324,7 +5326,21 @@ pub(crate) fn add_source_read(
         // of points; its colours come from a sample of it.
         let lidar = info.format == "LiDAR";
         let style = if lidar { lidar_renderer(src.as_ref(), s.map().layers.len() as u32) } else { None };
-        let stream = b(p, "stream").unwrap_or(lidar || streams_by_count(info.count));
+        // A local engineering drawing (#1971) is read whole, in its own metres: a window read in
+        // place is kept in longitude/latitude, where it has no place, as is a source that gives
+        // its features there.
+        let own = src.coord_crs() == rustgis_data::raster::Crs::Engineering || rustgis_data::raster::Crs::names_engineering(&info.crs);
+        if own && src.coord_crs() != rustgis_data::raster::Crs::Engineering {
+            return Err(format!(
+                "{label}: a local engineering drawing, with no place on the globe, which this source gives only in longitude/latitude"
+            ));
+        }
+        let engineering = own || ps(p, "crs").is_some_and(rustgis_data::raster::Crs::names_engineering);
+        let asked = b(p, "stream");
+        if engineering && asked == Some(true) {
+            s.notify(format!("{label}: read whole, as a local engineering drawing isn't read in place"), false);
+        }
+        let stream = !engineering && asked.unwrap_or(lidar || streams_by_count(info.count));
         // A name given applies to a single table.
         let name = match ps(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
             Some(n) if ids.is_empty() => n.to_string(),
@@ -5362,6 +5378,7 @@ pub(crate) fn add_source_read(
             }
             s.active_layer = Some(id);
             ids.push(id);
+            landed.push(s.project.active_map);
             streamed = true;
             // A file may keep any count (a GeoPackage's `gpkg_ogr_contents`): past the largest total, that.
             features = features.saturating_add(info.count.unwrap_or(0));
@@ -5385,6 +5402,7 @@ pub(crate) fn add_source_read(
                 l.renderer = r;
             }
             ids.push(id);
+            landed.push(s.project.active_map);
             // The source names itself by its file (a DuckDB result's cache file); the layer has the
             // name the user knows.
             let shown = s.map().layer(id).map_or_else(|| info.name.clone(), |l| l.name.clone());
@@ -5425,6 +5443,7 @@ pub(crate) fn add_source_read(
                     let added = super::raster::add_file_raster(s, &title, rl, Some(false), None)?;
                     if let Some(id) = added["layer"].as_u64().and_then(|v| u32::try_from(v).ok()) {
                         ids.push(id);
+                        landed.push(s.project.active_map);
                     }
                     added_raster = true;
                     if data_type == RasterDataType::GriddedCoverage {
@@ -5473,14 +5492,27 @@ pub(crate) fn add_source_read(
     if is_gpkg {
         gpkg_scaled_ignored(s, p, added_raster, added_coverage);
     }
+    // A local engineering drawing's tables and the others land on maps of their own (#1971): the
+    // ids are each map's, so those on the map in view are the layers, the rest named by map.
+    let here = s.project.active_map;
+    let elsewhere: Vec<Value> = ids
+        .iter()
+        .zip(&landed)
+        .filter(|(_, m)| **m != here)
+        .map(|(id, m)| json!({"map": s.project.maps.get(*m).map(|m| m.name.as_str()), "layer": id}))
+        .collect();
+    let shown: Vec<u32> = ids.iter().zip(&landed).filter(|(_, m)| **m == here).map(|(id, _)| *id).collect();
     if zoom.unwrap_or(empty_before) {
-        s.zoom_to_layers(&ids, rustgis_map::ExtentOf::All);
+        s.zoom_to_layers(&shown, rustgis_map::ExtentOf::All);
     }
     if let Some(note) = attribute_note {
         s.notify(format!("{label}: {note}"), false);
     }
-    let first = ids.first().copied();
-    let mut out = json!({"layer": first, "layers": ids, "features": features, "streamed": streamed});
+    let first = shown.first().copied();
+    let mut out = json!({"layer": first, "layers": shown, "features": features, "streamed": streamed});
+    if !elsewhere.is_empty() {
+        out["onOtherMaps"] = Value::Array(elsewhere);
+    }
     // Said once the tables are in: a failure above is the error instead.
     if let Some(total) = total {
         // Fewer than the cap when some of the first tables couldn't be read (said above).
@@ -6810,8 +6842,9 @@ fn define_projection(s: &mut Session, p: &Value) -> CmdResult {
     let crossing =
         ds.geometry_type != rustgis_data::GeometryType::None && engineering != (m.projection == rustgis_map::Projection::Engineering);
     if crossing {
-        // The map's other layers with a place are of the kind the map shows.
-        if m.layers.iter().any(|o| o.id != id && super::navigate::layer_system(o).is_some()) {
+        // The map's other layers with a place are of the kind the map shows, and tiles that are
+        // data have a place on the globe.
+        if m.layers.iter().any(|o| o.id != id && super::navigate::layer_system(o).is_some()) || (engineering && super::holds_tile_data(m)) {
             let now =
                 if engineering { "a local engineering drawing, with no place on the globe" } else { "a layer with a place on the globe" };
             return Err(format!(
@@ -6819,7 +6852,9 @@ fn define_projection(s: &mut Session, p: &Value) -> CmdResult {
                 l.name, m.name
             ));
         }
-        super::navigate::ready_map(s.map_mut(), engineering);
+        let n = super::navigate::ready_map(s.map_mut(), engineering);
+        let map = s.map().name.clone();
+        super::navigate::say_tiles_removed(s, &map, n);
     }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     l.dataset = ds;
@@ -8676,6 +8711,13 @@ fn add_remote(s: &mut Session, p: &Value, url: &str, src: Box<dyn rustgis_data::
     let columns = chosen_columns(p)?;
     read_chosen_columns(src.as_mut(), columns.as_deref()).map_err(|e| format!("{}: {e}", crate::sources::address_in_message(url)))?;
     let info = src.info().clone();
+    // Read in place in longitude/latitude, where a local engineering drawing has no place (#1971).
+    if src.coord_crs() == rustgis_data::raster::Crs::Engineering || rustgis_data::raster::Crs::names_engineering(&info.crs) {
+        return Err(format!(
+            "{}: a local engineering drawing, with no place on the globe, which an address is read from only in place; download it and add the file",
+            crate::sources::address_in_message(url)
+        ));
+    }
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| info.name.clone());
     let empty_before = super::map_is_empty(s);
     let mut layer = rustgis_map::source::SourceLayer::from_path(url.to_string(), None, src);

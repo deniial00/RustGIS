@@ -78,6 +78,22 @@ fn engineering_never_converts_to_a_georeferenced_system() {
     assert_eq!(Crs::LonLat.engineering_mismatch(Crs::Epsg(32633)), None);
 }
 
+/// A drawing is drawn and framed where the map lays it, and never given out as a place on the
+/// globe: in longitude/latitude, or as GeoJSON there.
+#[test]
+fn an_engineering_drawing_is_drawn_but_never_placed() {
+    let ds = section();
+    assert!(ds.lonlat_conversion().unwrap_err().contains("local engineering system"));
+    assert!(ds.in_lonlat().is_err());
+    assert!(crate::io::write_geojson_in_lonlat(&ds, &mut Vec::new()).is_err());
+    assert!(ds.drawn_conversion().is_ok());
+    assert!(!ds.lonlat_extent().is_empty());
+    // A layer with nothing in it yet takes the system: it has no places to move.
+    let mut empty = crate::Dataset::new("New", crate::GeometryType::Point, vec![]);
+    empty.hold_as(Crs::Engineering, Some(Crs::Engineering)).unwrap();
+    assert_eq!(empty.coord_crs(), Crs::Engineering);
+}
+
 /// A layer is never re-held across the line between a local drawing and the globe.
 #[test]
 fn engineering_layers_are_never_held_in_a_georeferenced_system() {
