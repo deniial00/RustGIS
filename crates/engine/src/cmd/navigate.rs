@@ -1727,6 +1727,14 @@ fn engineering_and_georeferenced(map: &Map) -> (bool, bool) {
     })
 }
 
+/// Why `map` can't be shown as it is: it holds a local engineering drawing and a layer with a
+/// place on the globe (#1971), which never share a map.
+pub(crate) fn kinds_mixed(map: &Map) -> Option<String> {
+    let (engineering, georeferenced) = engineering_and_georeferenced(map);
+    (engineering && georeferenced)
+        .then(|| format!("map '{}' would hold a local engineering drawing and layers with a place on the globe", map.name))
+}
+
 /// Why `map` can't take a layer in a local engineering system (`engineering`) or one with a place
 /// on the globe: it holds the other kind (#1971). `name` names the layer.
 pub(crate) fn kind_refused(map: &Map, engineering: bool, name: &str) -> Option<String> {

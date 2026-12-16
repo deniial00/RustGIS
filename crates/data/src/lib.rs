@@ -1447,7 +1447,8 @@ fn web_mercator_said(beyond: &[(&str, Option<usize>)], target: &str) -> Option<l
 /// ellipsoid ([`raster::planetary::export_error`]). `None` when the export writes its numbers,
 /// which [`export_notes`] says when they go under another system's name.
 pub fn export_error(ds: &Dataset, crs: raster::Crs) -> Option<String> {
-    let from = ds.crs.unwrap_or(raster::Crs::LonLat);
+    // The system its numbers are held in, which an export writes from.
+    let from = ds.coord_crs();
     if let Some(e) = from.engineering_mismatch(crs) {
         let keep = if from == raster::Crs::Engineering {
             "; export it as GeoPackage, Shapefile, FlatGeobuf or CSV, which keep its own coordinates"
@@ -1819,6 +1820,12 @@ impl Dataset {
     pub fn in_crs(&self, crs: raster::Crs) -> std::result::Result<Cow<'_, Dataset>, String> {
         if crs == raster::Crs::LonLat {
             return self.in_lonlat();
+        }
+        // Not by the identity a drawing laid on Web Mercator's plane has with it (#1971).
+        if let Some(e) = self.coord_crs().engineering_mismatch(crs)
+            && !self.features.is_empty()
+        {
+            return Err(format!("{}: {e}", self.name));
         }
         if self.coord_crs().to(crs)?.is_identity() {
             return Ok(Cow::Borrowed(self));

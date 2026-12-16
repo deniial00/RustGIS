@@ -2745,11 +2745,12 @@ fn work_inputs(
     Ok((Crs::LonLat, unread, engineering))
 }
 
-/// Refuses a built-in tool's run that would take a local engineering drawing for a place on the
-/// globe (#1971): one combining it with a georeferenced input, or one working on the globe (in
-/// longitude/latitude, or measuring on the WGS 84 ellipsoid). A plugin's tool is given it in its
-/// own metres instead (`rustgis_plugins::tools`). Inputs read for their attributes alone
-/// (`unread`) don't count. The first input that is a drawing, vector or raster, when one is.
+/// Refuses a tool's run that would take a local engineering drawing for a place on the globe
+/// (#1971): one combining it with a georeferenced input, or a built-in tool working on the globe
+/// (in longitude/latitude, or measuring on the WGS 84 ellipsoid); a plugin's tool is given it in
+/// its own metres instead (`rustgis_plugins::tools`). Inputs read for their attributes alone
+/// (`unread`) don't count. The first input that is a drawing, vector or raster, when one is: what
+/// the run makes from it holds no place on the globe either ([`MapInputs::hold_results`]).
 fn refuse_engineering_mix(
     map: &rustgis_map::Map,
     spec: Option<&rustgis_analysis::ToolSpec>,
@@ -2759,7 +2760,8 @@ fn refuse_engineering_mix(
     unread: &std::collections::HashSet<String>,
 ) -> Result<Option<String>, String> {
     use rustgis_analysis::ParamKind as K;
-    let Some(spec) = spec.filter(|t| rustgis_plugins::split_id(t.id).is_none()) else { return Ok(None) };
+    let Some(spec) = spec else { return Ok(None) };
+    let plugin = rustgis_plugins::split_id(spec.id).is_some();
     // The first engineering input, whether one is a vector layer, and the first georeferenced one.
     let (mut engineering, mut vector, mut georeferenced) = (None::<&str>, false, None::<&str>);
     for p in spec.params {
@@ -2807,7 +2809,7 @@ fn refuse_engineering_mix(
             spec.name
         ));
     }
-    if vector && (work == Crs::LonLat || spec.measures_on_the_ground()) {
+    if vector && !plugin && (work == Crs::LonLat || spec.measures_on_the_ground()) {
         let tail = if spec.id == "calculateGeometry" { "; the attribute table's Calculate Geometry measures it in metres" } else { "" };
         return Err(format!(
             "{} works on the globe, where {eng}, a local engineering drawing, has no place; tools that work in a layer's own plane (such as Clip, Buffer, Dissolve and Near) take it{tail}",

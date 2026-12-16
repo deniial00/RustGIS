@@ -6843,6 +6843,11 @@ pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) -> Result<(), String> {
     }
     super::connections::restore_active(s);
     s.wait_in_place_reads()?;
+    // A raster's system is known only once it is read: a local engineering drawing and a layer
+    // with a place on the globe never share a map (#1971). Refused, the add is rolled back.
+    if let Some(why) = super::navigate::kinds_mixed(s.map()) {
+        return Err(format!("{why}: add the layer file to a map of its own (New Map) first"));
+    }
     super::project::say_conversion_fallbacks(s);
     let active = s.project.active_map;
     super::raster::say_relief_out_of_range(s, active..active + 1, |l| ids.contains(&l.id));
