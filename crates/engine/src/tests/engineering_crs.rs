@@ -183,6 +183,25 @@ fn a_plugin_tool_takes_an_engineering_drawing() {
     assert_eq!((made.coord_crs(), made.crs), (Crs::Engineering, Some(Crs::Engineering)));
 }
 
+/// A raster's system is known once it is read: a georeferenced raster's layer file added on a
+/// drawing's map is refused, and nothing is added.
+#[test]
+fn a_georeferenced_raster_layer_file_stays_off_a_drawing() {
+    let dir = Dir::new("raster-file");
+    let asc = dir.file("dem.asc");
+    std::fs::write(&asc, "ncols 2\nnrows 2\nxllcorner 400000\nyllcorner 5000000\ncellsize 10\n1 2\n3 4\n").unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": asc, "crs": "EPSG:32633"})).unwrap();
+    let file = dir.file("dem.rgislyr");
+    s.run("layer.save", &json!({"layer": "dem", "path": file})).unwrap();
+    s.run("map.new", &json!({"name": "Drawing"})).unwrap();
+    add(&mut s, "Section", SECTION);
+    assert_eq!(s.map().projection, Projection::Engineering);
+    let error = s.run("layer.addLayerFile", &json!({"path": file})).unwrap_err();
+    assert!(error.contains("map of its own"), "{error}");
+    assert_eq!(s.map().layers.len(), 1);
+}
+
 /// What would give a drawing a place on the globe is refused: a position, a grid, a tool's
 /// result made in longitude/latitude from it.
 #[test]

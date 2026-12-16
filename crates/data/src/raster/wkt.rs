@@ -365,8 +365,19 @@ fn engineering(root: &Node) -> Result<(Crs, Option<Note>), String> {
             clip(cs)
         ));
     }
-    let axes = root.nodes().filter(|a| a.name.eq_ignore_ascii_case("AXIS"));
-    let mut units = root.nodes().filter(is_unit).chain(axes.flat_map(|a| a.nodes().filter(is_unit))).peekable();
+    let axes = || root.nodes().filter(|a| a.name.eq_ignore_ascii_case("AXIS"));
+    // An axis pointing west or south would mirror the drawing read east and north, as
+    // projections' are refused ([`axis_flip`]); the direction is an axis's last bare word.
+    let reversed = axes().any(|a| {
+        a.items.iter().rev().find_map(|i| match i {
+            Item::Word(w) => Some(w.eq_ignore_ascii_case("WEST") || w.eq_ignore_ascii_case("SOUTH")),
+            _ => None,
+        }) == Some(true)
+    });
+    if reversed {
+        return Err(format!("{kind} \"{name}\": {REVERSED_AXES}"));
+    }
+    let mut units = root.nodes().filter(is_unit).chain(axes().flat_map(|a| a.nodes().filter(is_unit))).peekable();
     if units.peek().is_none() {
         let said = format!("{kind} \"{name}\" gives no unit: read as a local engineering system in metres");
         return Ok((Crs::Engineering, Some(Note::loss(LossCode::AssumedEngineeringCrs, said))));

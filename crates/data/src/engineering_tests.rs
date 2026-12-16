@@ -46,6 +46,9 @@ fn engineering_wkt_is_read_in_metres_only() {
     assert!(wkt::read_wkt(polar).unwrap_err().contains("polar"));
     let angle = r#"ENGCRS["Radar",EDATUM["Local"],CS[Cartesian,2],AXIS["x",east,LENGTHUNIT["metre",1]],AXIS["y",north,ANGLEUNIT["degree",0.0174532925199433]]]"#;
     assert!(wkt::read_wkt(angle).unwrap_err().contains("degree"));
+    // Axes pointing west or south would mirror it.
+    let south = r#"LOCAL_CS["Drawing",LOCAL_DATUM["L",32767],UNIT["metre",1],AXIS["X",EAST],AXIS["Y",SOUTH]]"#;
+    assert!(wkt::read_wkt(south).unwrap_err().contains("west or south"));
 }
 
 /// Typed as a command's `crs` (Define Projection, XY Table To Point), a local system without a
@@ -103,6 +106,8 @@ fn engineering_layers_are_never_held_in_a_georeferenced_system() {
     let (mut lonlat, _) = crate::io::read_geojson(r#"{"type":"Point","coordinates":[10,50]}"#, "P").unwrap();
     assert!(lonlat.hold_in(Crs::Engineering).is_err());
     assert!(lonlat.in_crs(Crs::Engineering).is_err());
+    // Not even in Web Mercator, whose plane the drawing is laid on.
+    assert!(section().in_crs(Crs::WebMercator).is_err());
 }
 
 #[test]
