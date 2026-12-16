@@ -108,6 +108,14 @@ fn engineering_layers_are_never_held_in_a_georeferenced_system() {
     assert!(lonlat.in_crs(Crs::Engineering).is_err());
     // Not even in Web Mercator, whose plane the drawing is laid on.
     assert!(section().in_crs(Crs::WebMercator).is_err());
+    // Nor written in another system by any writer.
+    let dir = tempfile::tempdir().unwrap();
+    assert!(crate::io::write_path_in(&section(), &dir.path().join("s.gpkg"), Crs::Epsg(32633)).is_err());
+    // A layer with no places yet crosses nothing, either way.
+    let mut empty = crate::Dataset::new("New", crate::GeometryType::Point, vec![]);
+    empty.hold_in(Crs::Engineering).unwrap();
+    empty.hold_in(Crs::WebMercator).unwrap();
+    assert_eq!(empty.coord_crs(), Crs::WebMercator);
 }
 
 #[test]

@@ -3149,7 +3149,8 @@ fn inputs_in(
         })
     };
     for (key, ds) in full {
-        if unread.contains(&key.to_ascii_lowercase()) {
+        // One without geometry reads alike in any system, as below.
+        if unread.contains(&key.to_ascii_lowercase()) || ds.geometry_type == rustgis_data::GeometryType::None {
             continue;
         }
         if let Some(c) = convert(ds)? {
