@@ -41,6 +41,33 @@ fn engineering_wkt_is_read_in_metres_only() {
     let (crs, note) = wkt::read_wkt(r#"LOCAL_CS["Drawing"]"#).unwrap();
     assert_eq!(crs, Crs::Engineering);
     assert_eq!(note.and_then(|n| n.loss), Some(LossCode::AssumedEngineeringCrs));
+    // Not a plane in metres: a polar system, or an axis in degrees after one in metres.
+    let polar = r#"ENGCRS["Radar",EDATUM["Local"],CS[polar,2],AXIS["distance",away],AXIS["bearing",clockwise],LENGTHUNIT["metre",1]]"#;
+    assert!(wkt::read_wkt(polar).unwrap_err().contains("polar"));
+    let angle = r#"ENGCRS["Radar",EDATUM["Local"],CS[Cartesian,2],AXIS["x",east,LENGTHUNIT["metre",1]],AXIS["y",north,ANGLEUNIT["degree",0.0174532925199433]]]"#;
+    assert!(wkt::read_wkt(angle).unwrap_err().contains("degree"));
+}
+
+/// Typed as a command's `crs` (Define Projection, XY Table To Point), a local system without a
+/// unit is said as it is when read from a file; one in metres says nothing.
+#[test]
+fn a_typed_engineering_wkt_without_a_unit_is_said() {
+    let typed = r#"LOCAL_CS["Drawing"]"#;
+    assert_eq!(Crs::parse(typed), Ok(Crs::Engineering));
+    let note = wkt::typed_crs_note(typed, Crs::Engineering).unwrap();
+    assert_eq!(note.loss, Some(LossCode::AssumedEngineeringCrs));
+    assert_eq!(wkt::typed_crs_note(&wkt::to_wkt(Crs::Engineering).unwrap(), Crs::Engineering), None);
+    assert_eq!(wkt::typed_crs_note("ENGINEERING", Crs::Engineering), None);
+}
+
+#[test]
+fn engineering_is_named_by_its_word_or_its_wkt() {
+    for named in ["ENGINEERING", " engineering", r#"LOCAL_CS["Drawing"]"#, &wkt::to_wkt(Crs::Engineering).unwrap()] {
+        assert!(Crs::names_engineering(named), "{named}");
+    }
+    for other in ["EPSG:32633", r#"LOCAL_CS["Drawing",UNIT["foot",0.3048]]"#, &wkt::to_wkt(Crs::LonLat).unwrap()] {
+        assert!(!Crs::names_engineering(other), "{other}");
+    }
 }
 
 #[test]
@@ -49,6 +76,17 @@ fn engineering_never_converts_to_a_georeferenced_system() {
     assert!(Crs::Epsg(32633).engineering_mismatch(Crs::Engineering).is_some());
     assert_eq!(Crs::Engineering.engineering_mismatch(Crs::Engineering), None);
     assert_eq!(Crs::LonLat.engineering_mismatch(Crs::Epsg(32633)), None);
+}
+
+/// A layer is never re-held across the line between a local drawing and the globe.
+#[test]
+fn engineering_layers_are_never_held_in_a_georeferenced_system() {
+    let mut ds = section();
+    assert!(ds.hold_in(Crs::Epsg(32633)).unwrap_err().contains("local engineering system"));
+    assert_eq!(line_of(&ds)[1].x, 250.5, "nothing changed");
+    let (mut lonlat, _) = crate::io::read_geojson(r#"{"type":"Point","coordinates":[10,50]}"#, "P").unwrap();
+    assert!(lonlat.hold_in(Crs::Engineering).is_err());
+    assert!(lonlat.in_crs(Crs::Engineering).is_err());
 }
 
 #[test]

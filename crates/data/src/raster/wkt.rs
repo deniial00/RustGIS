@@ -268,25 +268,54 @@ pub fn read_wkt(text: &str) -> Result<(Crs, Option<Note>), String> {
     // As the parser reads it: without a byte order mark (a `.prj` saved on Windows) or the space
     // around it, which terrio-crs doesn't take and the kept WKT doesn't need.
     let text = text.trim_start_matches('\u{feff}').trim();
-    if let Ok(root) = parse(text)
-        && ["LOCAL_CS", "ENGCRS", "ENGINEERINGCRS"].iter().any(|n| root.name.eq_ignore_ascii_case(n))
-    {
-        return engineering(&root);
+    if engineering_root(text) {
+        return engineering(&parse(text)?);
     }
     read_tree(&tree(text)?, None, text)
 }
 
-/// A local engineering system (`LOCAL_CS`, WKT2's `ENGCRS`) as [`Crs::Engineering`] (#1971): in
-/// metres, or with no unit, which is read as metres and said. Another unit is refused.
+/// Whether WKT `text` (trimmed) is a local engineering system's, by its root keyword alone:
+/// `LOCAL_CS`, or WKT2's `ENGCRS`.
+fn engineering_root(text: &str) -> bool {
+    text.split_once('[')
+        .is_some_and(|(head, _)| ["LOCAL_CS", "ENGCRS", "ENGINEERINGCRS"].iter().any(|n| head.trim().eq_ignore_ascii_case(n)))
+}
+
+/// Whether WKT `text` is a local engineering system [`read_wkt`] reads as [`Crs::Engineering`],
+/// read without registering anything.
+pub(crate) fn names_engineering(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim();
+    engineering_root(text) && parse(text).is_ok_and(|root| engineering(&root).is_ok())
+}
+
+/// A local engineering system (`LOCAL_CS`, WKT2's `ENGCRS`) as [`Crs::Engineering`] (#1971): a
+/// Cartesian plane in metres, or with no unit, which is read as metres and said. Another kind of
+/// coordinate system (polar, spherical), or a unit on the system or an axis other than the metre,
+/// is refused.
 fn engineering(root: &Node) -> Result<(Crs, Option<Note>), String> {
+    fn is_unit(n: &&Node) -> bool {
+        ["UNIT", "LENGTHUNIT", "ANGLEUNIT"].iter().any(|u| n.name.eq_ignore_ascii_case(u))
+    }
     let (kind, name) = (clip(&root.name.to_ascii_uppercase()), clip(root.title()));
-    let Some(unit) = cs_unit(root, &["UNIT", "LENGTHUNIT"]) else {
+    if let Some(cs) = root.child("CS")
+        && let Some(Item::Word(cs)) = cs.items.first()
+        && !cs.eq_ignore_ascii_case("cartesian")
+    {
+        return Err(format!(
+            "{kind} \"{name}\" has a {} coordinate system; RustGIS reads local engineering systems on a Cartesian plane only",
+            clip(cs)
+        ));
+    }
+    let axes = root.nodes().filter(|a| a.name.eq_ignore_ascii_case("AXIS"));
+    let mut units = root.nodes().filter(is_unit).chain(axes.flat_map(|a| a.nodes().filter(is_unit))).peekable();
+    if units.peek().is_none() {
         let said = format!("{kind} \"{name}\" gives no unit: read as a local engineering system in metres");
         return Ok((Crs::Engineering, Some(Note::loss(LossCode::AssumedEngineeringCrs, said))));
-    };
-    match factor(Some(unit)) {
-        Some(f) if (f - 1.0).abs() <= 1e-9 => Ok((Crs::Engineering, None)),
-        _ => Err(format!(
+    }
+    let metre = |u: &&Node| !u.name.eq_ignore_ascii_case("ANGLEUNIT") && factor(Some(u)).is_some_and(|f| (f - 1.0).abs() <= 1e-9);
+    match units.find(|u| !metre(u)) {
+        None => Ok((Crs::Engineering, None)),
+        Some(unit) => Err(format!(
             "{kind} \"{name}\" is a local engineering system in {}; RustGIS reads local engineering systems in metres only",
             clip(unit.title())
         )),
@@ -505,6 +534,11 @@ pub(crate) fn unapplied_note_beside(text: &str, name: &str, def: &str) -> Option
 /// projection compatibility choice ([`projection_compatibility_note`]) and a shift it doesn't
 /// apply ([`unapplied_note`]).
 pub fn typed_crs_note(text: &str, crs: Crs) -> Option<Note> {
+    // A local engineering system given without a unit, read as metres (#1971).
+    if crs == Crs::Engineering {
+        let text = text.trim_start_matches('\u{feff}').trim();
+        return engineering_root(text).then(|| parse(text).ok()).flatten().and_then(|root| engineering(&root).ok()?.1);
+    }
     compatibility_and_dropped(text, crs, "the definition's")
 }
 

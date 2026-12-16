@@ -7410,6 +7410,10 @@ pub(crate) struct ToGrid {
 
 impl ToGrid {
     pub(crate) fn new(from: Crs, crs: Crs) -> Result<Self, String> {
+        // A local engineering drawing has no place on the globe to grid it in another system (#1971).
+        if let Some(e) = from.engineering_mismatch(crs) {
+            return Err(e);
+        }
         let same = from == crs;
         let unproject = if same || from == Crs::LonLat { None } else { Some(from.transformer()?) };
         let direct = if unproject.is_some() { Some(from.to(crs)?) } else { None };

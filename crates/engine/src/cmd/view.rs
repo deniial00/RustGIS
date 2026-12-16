@@ -105,6 +105,10 @@ pub fn commands() -> Vec<C> {
                 m => return Err(format!("unknown view '{m}'")),
             };
             let m = s.map_mut();
+            // A local engineering drawing is shown only flat, on its own map (#1971).
+            if let Some(why) = super::navigate::projection_refused(m, &next) {
+                return Err(why);
+            }
             let before = m.projection.code();
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});

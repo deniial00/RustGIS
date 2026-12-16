@@ -10211,7 +10211,12 @@ fn render_frame_attempt(
     // with no layer of their own in a recording, in the graticule's color made opaque. A tilted
     // view's bands draw none: their places would repeat from band to band. Paused labels pause
     // them too (and so drapes and tilt patches, drawn paused, leave them out).
-    if map.graticule && grat.a() > 0 && !map.label_display.paused && matches!(labels_to, Labels::Own | Labels::Turned(_)) {
+    if map.graticule
+        && grat.a() > 0
+        && !map.label_display.paused
+        && map.projection != rustgis_map::Projection::Engineering
+        && matches!(labels_to, Labels::Own | Labels::Turned(_))
+    {
         let color = Rgba::rgb(grat.r(), grat.g(), grat.b());
         let measure = |t: &str| text::measure(t, mapgrid::LABEL_PT, false);
         for (text, x, y) in mapgrid::labels(map, view, measure) {
