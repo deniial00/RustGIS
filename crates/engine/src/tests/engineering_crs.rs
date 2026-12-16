@@ -232,6 +232,8 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     assert!(s.run("map.convertPosition", &json!({"x": 10, "y": 5000000})).unwrap_err().contains("local engineering drawing"));
     let camera = s.run("map.camera", &Value::Null).unwrap();
     assert!(camera["lon"].is_null() && camera["lat"].is_null(), "{camera}");
+    let walked = s.run("map.walk", &json!({"forward": 1})).unwrap();
+    assert!(walked["lon"].is_null() && walked["lat"].is_null(), "{walked}");
     let info = s.run("info.project", &Value::Null).unwrap();
     assert!(info["center"].is_null() && info["extent"].is_null(), "{info}");
     let section = &info["layers"][0];
