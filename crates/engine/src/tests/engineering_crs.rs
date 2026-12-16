@@ -190,7 +190,7 @@ fn a_plugin_tool_takes_an_engineering_drawing() {
 /// A georeferenced raster's layer file, added on a drawing's map before its raster is read, goes
 /// to a map of its own.
 #[test]
-fn a_georeferenced_raster_layer_file_stays_off_a_drawing() {
+fn a_georeferenced_raster_layer_file_stays_off_an_engineering_drawing() {
     let dir = Dir::new("raster-file");
     let asc = dir.file("dem.asc");
     std::fs::write(&asc, "ncols 2\nnrows 2\nxllcorner 400000\nyllcorner 5000000\ncellsize 10\n1 2\n3 4\n").unwrap();
@@ -211,7 +211,7 @@ fn a_georeferenced_raster_layer_file_stays_off_a_drawing() {
 /// A raster read in place (a web address's) has a place on the globe: added on a drawing's map,
 /// it goes to a map of its own before it is read.
 #[test]
-fn a_raster_read_in_place_goes_to_a_map_of_its_own() {
+fn a_raster_read_in_place_stays_off_an_engineering_drawing() {
     let mut s = Session::new(Project::default());
     add(&mut s, "Section", SECTION);
     let drawing = s.project.active_map;
@@ -241,6 +241,11 @@ fn an_engineering_drawing_is_given_no_place_on_the_globe() {
     // Its colour alone changes nothing drawn: allowed.
     s.run("map.graticule", &json!({"color": "#336699"})).unwrap();
     assert!(s.run("map.body", &json!({"name": "mars"})).is_err());
+    let camera = s.map().camera;
+    assert!(s.run("map.goToLink", &json!({"url": "https://example.com/#12/48.2/16.4"})).unwrap_err().contains("map link"));
+    let bookmarks = json!({"format": 1, "bookmarks": [{"name": "Vienna", "lon": 16.4, "lat": 48.2, "res": 10.0}]}).to_string();
+    assert!(s.run("bookmark.import", &json!({"text": bookmarks})).unwrap_err().contains("no place on the globe"));
+    assert_eq!((s.map().camera.center, s.map().bookmarks.len()), (camera.center, 0));
     let asc = dir.file("dem.asc");
     std::fs::write(&asc, "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 5000000\ncellsize 10\n1 2 3\n4 -9999 6\n7 8 9000\nNODATA_value -9999\n")
         .unwrap();
@@ -328,7 +333,7 @@ fn copied_engineering_features_keep_their_metres() {
 /// Whichever way a layer arrives, a drawing and a layer with a place on the globe never share a
 /// map: a layer file, pasted layers, Define Projection, the globe view.
 #[test]
-fn every_way_onto_a_map_keeps_the_kinds_apart() {
+fn every_way_onto_a_map_keeps_engineering_drawings_apart() {
     let dir = Dir::new("ways");
     let mut s = Session::new(Project::default());
     s.run("project.sample", &json!({})).unwrap();

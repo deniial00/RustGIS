@@ -1236,6 +1236,10 @@ pub(crate) fn go_to_view(
 fn go_to_link(s: &mut Session, p: &Value) -> CmdResult {
     let url = ps(p, "url").ok_or("url is required")?;
     let l = parse_link(url).ok_or("the link has no map position (#zoom/lat/lon[/bearing[/pitch]])")?;
+    // Its place is lon/lat, which a local engineering drawing's map has none of (#1971).
+    if s.map().projection == Projection::Engineering {
+        return Err("a local engineering drawing's map has no place on the globe to go to from a map link".into());
+    }
     go_to_view(s, Some(Coord::new(l.lon, l.lat)), Some(l.zoom), Some(l.bearing), Some(l.pitch))?;
     Ok(json!({"lon": l.lon, "lat": l.lat, "zoom": l.zoom, "bearing": s.map().camera.bearing, "pitch": s.map().camera.pitch}))
 }
@@ -1588,6 +1592,10 @@ fn import_bookmarks(s: &mut Session, p: &Value) -> CmdResult {
     crate::project::check_format(&text, "bookmarks file")?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("not a RustGIS bookmarks file: {e}"))?;
     let list = v.get("bookmarks").and_then(Value::as_array).ok_or("not a RustGIS bookmarks file: no bookmarks")?;
+    // Its places are lon/lat, which a local engineering drawing's map has none of (#1971).
+    if s.map().projection == Projection::Engineering {
+        return Err("a local engineering drawing's map has no place on the globe for a bookmarks file".into());
+    }
     let m = s.map_mut();
     let mut names = Vec::new();
     // The map's bookmarks by name (the first of any that differ only in case, as found before),
