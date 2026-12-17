@@ -2355,7 +2355,8 @@ pub(crate) fn say_unread_label_fields(s: &mut Session, id: u32, was_on: bool) {
 /// Adds a dataset to the active map, selects it and returns its id.
 pub fn add_dataset(s: &mut Session, mut ds: rustgis_data::Dataset) -> u32 {
     // A local engineering drawing and a layer with a place on the globe never share a map (#1971).
-    let moved = ds.geometry_type != rustgis_data::GeometryType::None && super::navigate::map_for_system(s, ds.coord_crs(), &ds.name);
+    let has_geometry = ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some());
+    let moved = has_geometry && super::navigate::map_for_system(s, ds.coord_crs(), &ds.name);
     // Unique layer names keep name-based parameters unambiguous.
     let base = ds.name.clone();
     let mut i = 1;
@@ -4411,17 +4412,17 @@ fn add_reads(
     overlays: Vec<(String, rustgis_data::raster::Raster)>,
     zoom: Option<bool>,
 ) -> CmdResult {
-    let mut added = Vec::new();
+    let mut added: Vec<(Value, usize)> = Vec::new();
     let mut failed = Vec::new();
     // Listed after the layers in the result, as before they went in first. On an empty map the
     // first layer added is what is framed, as before, not the first image.
-    let mut images = Vec::new();
+    let mut images: Vec<(Value, usize)> = Vec::new();
     let frame_first = zoom.is_none() && !reads.is_empty() && super::map_is_empty(s);
     let image_zoom = if frame_first { Some(false) } else { zoom };
     let mut read_zoom = if frame_first { Some(true) } else { zoom };
     for (name, raster) in overlays {
         match super::raster::add_overlay(s, &name, raster, image_zoom) {
-            Ok(r) => images.push(r),
+            Ok(r) => images.push((r, s.project.active_map)),
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
@@ -4441,7 +4442,8 @@ fn add_reads(
             counted[at].1 += usize::from(r.dataset.geometry_type != GeometryType::None);
         }
     }
-    let mut models: Vec<(String, Vec<u32>)> = counted.into_iter().filter(|(_, drawn)| *drawn > 1).map(|(m, _)| (m, Vec::new())).collect();
+    let mut models: Vec<(String, Vec<(usize, u32)>)> =
+        counted.into_iter().filter(|(_, drawn)| *drawn > 1).map(|(m, _)| (m, Vec::new())).collect();
     let room = rustgis_map::MAX_GROUPS.saturating_sub(s.map().groups.len());
     let ungrouped = models.len().saturating_sub(room);
     models.truncate(room);
@@ -4465,17 +4467,18 @@ fn add_reads(
         // given goes to the first layer actually added.
         match add_read(s, &q, (read.dataset, read.report), read_zoom) {
             Ok(r) => {
+                let map_idx = s.project.active_map;
                 if let Some(id) = r.get("layer").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok()) {
                     apply_styles(s, id, &styles);
                     if let Some(at) = group.as_deref().and_then(|g| slot.get(g)) {
-                        models[*at].1.push(id);
+                        models[*at].1.push((map_idx, id));
                     }
                 }
                 // A standalone table isn't drawn, so it frames nothing.
                 if r.get("layer").is_some() {
                     read_zoom = zoom;
                 }
-                added.push(r);
+                added.push((r, map_idx));
                 if let Some(o) = q.as_object_mut() {
                     o.remove("name");
                 }
@@ -4485,7 +4488,8 @@ fn add_reads(
     }
     // No layer was added to frame the empty map: the first image frames it, as it did before.
     if read_zoom == Some(true)
-        && let Some(first) = images.first()
+        && let Some((first, first_map)) = images.first()
+        && *first_map == s.project.active_map
     {
         zoom_to_added(s, first);
     }
@@ -4510,15 +4514,16 @@ fn add_reads(
         ];
         s.notify_text(NoticeText::format(template, args), false);
     }
+    let here = s.project.active_map;
     let mut groups: Vec<u32> = Vec::new();
     let mut cut = 0usize;
-    for (model, mut ids) in models {
+    for (model, ids) in models {
         // Only one layer got in (the others failed, said above): loose, with the name given.
-        if let ([id], Some(name)) = (ids.as_slice(), &group_name) {
+        if let ([(map_idx, id)], Some(name)) = (ids.as_slice(), &group_name) {
             // As `layer.rename` names a layer: both names, the name given its own (a repeat of
             // another layer's is allowed there), here cut to the limit and said.
             let (name, was_cut) = cut_name(name);
-            if let Some(layer) = s.map_mut().layer_mut(*id) {
+            if let Some(layer) = s.project.maps.get_mut(*map_idx).and_then(|m| m.layer_mut(*id)) {
                 layer.dataset.name.clone_from(&name);
                 layer.name = name;
             }
@@ -4527,13 +4532,23 @@ fn add_reads(
         if ids.len() < 2 {
             continue;
         }
+        let Some(&(map_idx, _)) = ids.first() else { continue };
+        let mut group_ids: Vec<u32> = ids.iter().filter(|(m, _)| *m == map_idx).map(|(_, id)| *id).collect();
+        if group_ids.len() < 2 {
+            continue;
+        }
         let (title, was_cut) = cut_name(group_name.as_deref().unwrap_or(&rustgis_data::io::city_model_group_name(&model)));
         cut += usize::from(was_cut);
         // Top first, as the map draws them (the layers went in bottom first).
-        ids.reverse();
+        group_ids.reverse();
         let mut group = rustgis_map::LayerGroup::new(title);
-        group.children = ids;
-        groups.push(s.map_mut().add_group(group));
+        group.children = group_ids;
+        if let Some(m) = s.project.maps.get_mut(map_idx) {
+            let gid = m.add_group(group);
+            if map_idx == here {
+                groups.push(gid);
+            }
+        }
     }
     if cut > 0 {
         use crate::notice_text::NoticeText;
@@ -4546,10 +4561,23 @@ fn add_reads(
             [("file_name", file_name.to_string().into()), ("count", cut.to_string().into()), ("max", MAX_LAYER_NAME.to_string().into())];
         s.notify_loss(rustgis_data::loss::LossCode::ChangedCut, NoticeText::format(template, args));
     }
-    let layers: Vec<Value> = added.iter().filter_map(|r| r.get("layer").cloned()).collect();
-    let tables: Vec<Value> = added.iter().filter_map(|r| r.get("table").cloned()).collect();
-    let features = added.iter().filter_map(|r| r.get("features").and_then(Value::as_u64)).fold(0, u64::saturating_add);
+    // A local engineering drawing's layers and the others land on maps of their own (#1971): the
+    // ids are each map's, so those on the map in view are `layers`, the rest named by map.
+    let layers: Vec<Value> = added.iter().filter(|(_, m)| *m == here).filter_map(|(r, _)| r.get("layer").cloned()).collect();
+    let elsewhere: Vec<Value> = added
+        .iter()
+        .filter(|(_, m)| *m != here)
+        .filter_map(|(r, m)| {
+            let id = r.get("layer")?;
+            Some(json!({"map": s.project.maps.get(*m).map(|m| m.name.as_str()), "layer": id}))
+        })
+        .collect();
+    let tables: Vec<Value> = added.iter().filter_map(|(r, _)| r.get("table").cloned()).collect();
+    let features = added.iter().filter_map(|(r, _)| r.get("features").and_then(Value::as_u64)).fold(0, u64::saturating_add);
     let mut out = json!({"layers": layers, "tables": tables, "features": features});
+    if !elsewhere.is_empty() {
+        out["onOtherMaps"] = Value::Array(elsewhere);
+    }
     if let Some(first) = groups.first() {
         out["group"] = json!(first);
         out["groups"] = json!(groups);

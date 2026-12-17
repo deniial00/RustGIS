@@ -8288,6 +8288,12 @@ fn count_points_with_limit(inp: &dyn Inputs, p: &Json, threads: Option<usize>, m
 
     let feature_rows = each_once(rows(inp, p, "points", pts));
     // Points are only counted, so a work system with no way to longitude/latitude doesn't stop them.
+    // Lines and polygons are measured on the WGS 84 ellipsoid, where a local engineering drawing has no place (#1971).
+    if kind != SummaryKind::Points && inp.work_crs() == Crs::Engineering {
+        return Err(
+            "Summarize Within measures line lengths and polygon areas on the globe, where a local engineering drawing has no place".into(),
+        );
+    }
     let to_lonlat = if kind == SummaryKind::Points { None } else { Some(inp.work_crs().to(Crs::LonLat)?) };
     let own_plane = crate::convert::plane() == crate::convert::Plane::Own;
 

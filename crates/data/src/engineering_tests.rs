@@ -116,6 +116,12 @@ fn engineering_layers_are_never_held_in_a_georeferenced_system() {
     empty.hold_in(Crs::Engineering).unwrap();
     empty.hold_in(Crs::WebMercator).unwrap();
     assert_eq!(empty.coord_crs(), Crs::WebMercator);
+    // Even with GeometryType::None, once a row actually carries geometry it cannot cross the line.
+    let mut untyped = crate::Dataset::new("Untyped", crate::GeometryType::None, vec![]);
+    untyped.hold_in(Crs::Engineering).unwrap();
+    untyped.push(Some(Geometry::Point(rustgis_geom::Coord::new(10.0, 20.0))), vec![]);
+    assert!(untyped.hold_in(Crs::LonLat).is_err());
+    assert_eq!(untyped.coord_crs(), Crs::Engineering);
 }
 
 #[test]

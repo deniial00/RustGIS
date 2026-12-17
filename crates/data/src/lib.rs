@@ -1743,9 +1743,7 @@ impl Dataset {
     /// (no features, or none with geometry) crosses nothing.
     pub fn engineering_line(&self, crs: raster::Crs) -> std::result::Result<(), String> {
         match self.coord_crs().engineering_mismatch(crs) {
-            Some(e) if self.geometry_type != GeometryType::None && self.features.rows().any(|f| f.geometry().is_some()) => {
-                Err(format!("{}: {e}", self.name))
-            }
+            Some(e) if self.features.rows().any(|f| f.geometry().is_some()) => Err(format!("{}: {e}", self.name)),
             _ => Ok(()),
         }
     }

@@ -2919,6 +2919,7 @@ fn map_code_of_definition(def: &str) -> Option<String> {
     use rustgis_data::raster::{Crs, wkt};
     match Crs::parse(def).ok()? {
         Crs::WebMercator => Some("mercator".to_string()),
+        Crs::Engineering => Some(rustgis_map::Projection::Engineering.code().to_string()),
         Crs::Epsg(n) => Some(format!("EPSG:{n}")),
         Crs::Custom(_) => wkt::esri_code(def).map(|n| format!("ESRI:{n}")),
         Crs::LonLat => None,

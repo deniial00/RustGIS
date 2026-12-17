@@ -456,6 +456,9 @@ impl System {
     /// The system data names `crs`: Web Mercator as the map draws it, whose unit is the metre
     /// (its conversion gives no parameters to read one from), else by its conversion.
     fn of_crs(crs: rustgis_data::raster::Crs) -> Result<System, String> {
+        if crs == rustgis_data::raster::Crs::Engineering {
+            return Err("a local engineering drawing has no place on the globe".into());
+        }
         if crs == rustgis_data::raster::Crs::WebMercator {
             return Ok(System::Flat(rustgis_map::projection::Flat::Mercator));
         }
@@ -658,6 +661,7 @@ fn named_system(name: &str) -> Option<Result<(System, Option<f64>), String>> {
     let crs = rustgis_data::raster::Crs::parse(name).ok();
     match Projection::from_code(name) {
         Ok(Projection::Globe) => None,
+        Ok(Projection::Engineering) => Some(Err("ENGINEERING is a local engineering drawing's system, with no place on the globe".into())),
         Ok(p) => Some(match crs.and_then(axes_refused) {
             Some(e) => Err(e),
             None => Ok((System::Flat(rustgis_map::projection::Flat::of(&p)), crs.and_then(|c| c.planetary_semi_major()))),

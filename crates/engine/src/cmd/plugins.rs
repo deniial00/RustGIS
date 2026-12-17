@@ -107,6 +107,14 @@ fn placed(s: &Session, decl: &rustgis_plugins::PanelDecl, given: &Value) -> (Val
     for d in decl.items.iter().filter(|d| d.kind == "pick") {
         let Some(v) = out.get_mut(d.key()).and_then(Value::as_object_mut) else { continue };
         let was: Vec<(&str, Value)> = ["x", "y", "extent", "crs"].into_iter().filter_map(|k| Some((k, v.remove(k)?))).collect();
+        // On a drawing's map, a pick given directly in local metres (with no geographic fields) is
+        // kept as given for `pick_value` to validate (#1971).
+        if engineering && !["lon", "lat", "bbox"].iter().any(|k| v.contains_key(*k)) {
+            for (k, value) in was {
+                v.insert(k.to_string(), value);
+            }
+            continue;
+        }
         let num = |v: Option<&Value>| v.and_then(Value::as_f64).filter(|x| x.is_finite());
         let mut add = Vec::new();
         if !map.body().is_earth() {
@@ -130,7 +138,8 @@ fn placed(s: &Session, decl: &rustgis_plugins::PanelDecl, given: &Value) -> (Val
         if !add.is_empty() {
             add.push(("crs", json!(crs)));
         }
-        if rustgis_plugins::panel::pick_value(d, &Value::Object(v.clone())).is_some_and(|p| !p.is_null()) {
+        let valid_geo = rustgis_plugins::panel::pick_value(d, &Value::Object(v.clone())).is_some_and(|p| !p.is_null());
+        if valid_geo {
             if add.is_empty() {
                 unplaced.push(d.key().to_string());
             }
@@ -150,12 +159,18 @@ fn placed(s: &Session, decl: &rustgis_plugins::PanelDecl, given: &Value) -> (Val
             }
         }
         if engineering {
-            for k in ["lon", "lat", "bbox"] {
-                v.remove(k);
+            if valid_geo {
+                for k in ["lon", "lat", "bbox"] {
+                    v.remove(k);
+                }
+                for (k, value) in add {
+                    v.insert(k.to_string(), value);
+                }
             }
-        }
-        for (k, value) in add {
-            v.insert(k.to_string(), value);
+        } else {
+            for (k, value) in add {
+                v.insert(k.to_string(), value);
+            }
         }
     }
     let mut said = Vec::new();

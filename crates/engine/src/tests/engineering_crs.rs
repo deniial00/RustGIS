@@ -543,3 +543,71 @@ fn an_engineering_drawing_exports_only_where_it_keeps_its_metres() {
     let text = std::fs::read_to_string(&csv).unwrap();
     assert!(text.contains("12.5") && text.contains("5000040"), "{text}");
 }
+
+#[test]
+fn engineering_review_regressions() {
+    let dir = Dir::new("regressions");
+    // 1. countPoints allows planar point counts on engineering layers, while refusing line/polygon summaries.
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    add(
+        &mut s,
+        "Wells",
+        r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[
+            {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[50,5000050]}},
+            {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[200,5000050]}}]}"#,
+    );
+    s.run("gp.run", &json!({"tool": "countPoints", "params": {"polygons": "Section", "points": "Wells", "output": "Counts"}})).unwrap();
+    let counts = &s.map().layer_by_name("Counts").unwrap().dataset;
+    assert_eq!(counts.coord_crs(), Crs::Engineering);
+    assert_eq!(counts.value(0, counts.field_index("point_count").unwrap()), &rustgis_data::Value::Int(1));
+    add(
+        &mut s,
+        "Faults",
+        r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[
+            {"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[0,5000050],[100,5000050]]}}]}"#,
+    );
+    let err = s
+        .run("gp.run", &json!({"tool": "countPoints", "params": {"polygons": "Section", "points": "Faults", "output": "Bad"}}))
+        .unwrap_err();
+    assert!(err.contains("no place"), "{err}");
+
+    // 2. Position text naming ENGINEERING is rejected on an Earth map too.
+    let mut earth = Session::new(Project::default());
+    let err = earth.run("map.convertPosition", &json!({"position": "1000 mE 2000 mN ENGINEERING"})).unwrap_err();
+    assert!(err.contains("no place on the globe"), "{err}");
+    let err = earth.run("map.goToXY", &json!({"position": "1000 mE 2000 mN ENGINEERING"})).unwrap_err();
+    assert!(err.contains("no place on the globe"), "{err}");
+
+    // 3. Multi-layer ZIP containing both an engineering drawing and a WGS84 layer separates active-map ids and onOtherMaps.
+    let zip_path = dir.file("mixed.zip");
+    let bytes = rustgis_data::zip::write(&[
+        ("section.geojson".into(), SECTION.as_bytes().to_vec()),
+        ("places.geojson".into(), PLACES.as_bytes().to_vec()),
+    ])
+    .unwrap();
+    std::fs::write(&zip_path, bytes).unwrap();
+    let mut zip_s = Session::new(Project::default());
+    let res = zip_s.run("layer.addData", &json!({"path": zip_path})).unwrap();
+    assert_eq!(res["layers"].as_array().unwrap().len(), 1, "{res}");
+    assert_eq!(res["onOtherMaps"].as_array().unwrap().len(), 1, "{res}");
+    assert!(res["onOtherMaps"][0]["map"].is_string() && res["onOtherMaps"][0]["layer"].is_u64(), "{res}");
+
+    // 4. Plugin picks on an engineering map keep local x/y (or extent) with crs ENGINEERING and enter panel state.
+    let pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::pick_package("eng-crs-pick")).unwrap();
+    rustgis_plugins::load(pkg, "test").unwrap();
+    let st = s
+        .run(
+            "plugin.panel",
+            &json!({"id": "eng-crs-pick", "values": {"spot": {"lon": 0.0, "lat": 0.0}, "area": {"bbox": [0.0, 0.0, 0.001, 0.001]}}}),
+        )
+        .unwrap();
+    assert_eq!(st["values"]["spot"]["crs"], "ENGINEERING", "{st}");
+    assert!(st["values"]["spot"].get("lon").is_none() && st["values"]["spot"]["x"].is_f64(), "{st}");
+    assert_eq!(st["values"]["area"]["crs"], "ENGINEERING", "{st}");
+    assert!(st["values"]["area"].get("bbox").is_none() && st["values"]["area"]["extent"].is_array(), "{st}");
+    let echoed = s.run("plugin:eng-crs-pick/q", &json!({"panel": {"spot": {"x": 12.5, "y": 40.0, "crs": "ENGINEERING"}}})).unwrap();
+    assert_eq!(echoed["panel"]["changed"], json!(["spot"]), "{echoed}");
+    assert_eq!(echoed["panel"]["values"]["spot"], json!({"x": 12.5, "y": 40.0, "crs": "ENGINEERING"}), "{echoed}");
+    rustgis_plugins::unload("eng-crs-pick");
+}

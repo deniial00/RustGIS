@@ -3058,8 +3058,9 @@ fn refuse_engineering_mix(
     use rustgis_analysis::ParamKind as K;
     let Some(spec) = spec else { return Ok(None) };
     let plugin = rustgis_plugins::split_id(spec.id).is_some();
-    // The first engineering input, whether one is a vector layer, and the first georeferenced one.
-    let (mut engineering, mut vector, mut georeferenced) = (None::<&str>, false, None::<&str>);
+    // The first engineering input, whether one is a vector layer, whether countPoints measures
+    // line lengths or polygon areas on the globe, and the first georeferenced input.
+    let (mut engineering, mut vector, mut count_points_measures, mut georeferenced) = (None::<&str>, false, false, None::<&str>);
     for p in spec.params {
         let raster = matches!(p.kind, K::RasterLayer | K::RasterLayers);
         if !raster && !matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers) {
@@ -3077,13 +3078,24 @@ fn refuse_engineering_mix(
                     continue;
                 }
                 let system = if raster {
-                    map.layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.as_ref()).filter(|d| d.georeferenced).map(|d| d.crs)
+                    map.layer_by_name(name).and_then(|l| l.raster.as_ref()).and_then(super::navigate::raster_system)
                 } else {
-                    full.get(name)
+                    let ds = full
+                        .get(name)
                         .or_else(|| full.get(&name.to_ascii_lowercase()))
-                        .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset))
-                        .filter(|ds| ds.geometry_type != rustgis_data::GeometryType::None)
-                        .map(Dataset::coord_crs)
+                        .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset));
+                    if spec.id == "countPoints"
+                        && p.name == "points"
+                        && ds.is_some_and(|ds| {
+                            matches!(ds.geometry_type, rustgis_data::GeometryType::Polyline | rustgis_data::GeometryType::Polygon)
+                        })
+                    {
+                        count_points_measures = true;
+                    }
+                    ds.filter(|ds| {
+                        ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some())
+                    })
+                    .map(Dataset::coord_crs)
                 };
                 match system {
                     Some(Crs::Engineering) => {
@@ -3105,7 +3117,7 @@ fn refuse_engineering_mix(
             spec.name
         ));
     }
-    if vector && !plugin && (work == Crs::LonLat || spec.measures_on_the_ground()) {
+    if vector && !plugin && (work == Crs::LonLat || spec.measures_on_the_ground() || count_points_measures) {
         let tail = if spec.id == "calculateGeometry" { "; the attribute table's Calculate Geometry measures it in metres" } else { "" };
         return Err(format!(
             "{} works on the globe, where {eng}, a local engineering drawing, has no place; tools that work in a layer's own plane (such as Clip, Buffer, Dissolve and Near) take it{tail}",

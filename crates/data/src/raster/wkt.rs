@@ -717,6 +717,7 @@ pub(crate) fn places_as(text: &str, crs: Crs) -> bool {
             rustgis_geom::Coord::new(lon, lat)
         }),
         Crs::LonLat => None,
+        Crs::Engineering => return false,
     }
     .unwrap_or(rustgis_geom::Coord::new(0.0, 0.0));
     let (Some(a), Some(b)) = (file.from_lonlat(centre), code.from_lonlat(centre)) else { return false };
