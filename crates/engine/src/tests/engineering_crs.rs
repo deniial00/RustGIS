@@ -267,6 +267,19 @@ fn lonlat_places_are_refused_on_an_engineering_map() {
     assert!(s.run("gp.bufferPoint", &buffer).unwrap_err().contains("Buffer Point works on the globe"));
 }
 
+/// Web tiles added on a drawing's map go to a map of their own, which has a place on the globe.
+#[test]
+fn tiles_added_on_an_engineering_map_go_to_a_map_of_their_own() {
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let drawing = s.project.active_map;
+    s.run("map.addTiles", &json!({"url": "https://tile.example/{z}/{x}/{y}.png", "name": "Streets"})).unwrap();
+    assert_ne!(s.project.active_map, drawing);
+    assert_eq!(s.map().projection, Projection::WebMercator);
+    assert_eq!(s.map().tiles.len(), 1);
+    assert!(s.project.maps[drawing].tiles.is_empty());
+}
+
 /// Profiles and Line Of Sight read the ground along lines of longitude/latitude, measured on the
 /// ellipsoid: refused on a raster drawing, as on the globe it has no place.
 #[test]

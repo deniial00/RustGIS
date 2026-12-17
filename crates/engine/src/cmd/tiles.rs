@@ -361,6 +361,10 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
         return Err("view is read from a MapLibre style's root properties; this is no style".into());
     }
     let url = t.url.clone();
+    // Web tiles are places on the globe, which a local engineering drawing's map has none of
+    // (#1971): they go to a map of their own, said.
+    let name = t.name.clone();
+    super::navigate::map_for_system(s, rustgis_data::raster::Crs::LonLat, &name);
     let m = s.map_mut();
     if replace {
         m.tiles.retain(|o| o.overlay);
