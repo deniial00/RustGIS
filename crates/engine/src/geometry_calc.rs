@@ -151,7 +151,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
             // metres, never through longitude/latitude.
             if engineering {
                 let v = match (measure, g) {
-                    (Some(m), g) => Some(g.planar_measure(m).ok_or("invalid geometry measurement")? / divisor),
+                    (Some(m), g) if g.coord_count() > 0 => Some(g.planar_measure(m).ok_or("invalid geometry measurement")? / divisor),
+                    (Some(_), _) => None,
                     (None, Geometry::Point(c)) => Some(if property == "x" { c.x } else { c.y }),
                     (None, Geometry::MultiPoint(v)) if !v.is_empty() => {
                         let n = v.len() as f64;

@@ -1537,7 +1537,9 @@ impl MapInputs<'_> {
         // A layer made from a local engineering drawing with a place on the globe would put the
         // drawing there (#1971): refused, whatever tool made it.
         let Some(drawing) = &self.engineering else { return Ok(()) };
-        let placed = |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None && ds.coord_crs() != Crs::Engineering;
+        let has_geometry =
+            |ds: &Dataset| ds.geometry_type != rustgis_data::GeometryType::None || ds.features.rows().any(|f| f.geometry().is_some());
+        let placed = |ds: &Dataset| has_geometry(ds) && ds.coord_crs() != Crs::Engineering;
         // A raster file can't hold a drawing's system yet (GeoTIFF refuses it), so one a tool or a
         // plugin made would have a place, or none said.
         let made = match &result.output {
@@ -1578,7 +1580,7 @@ impl MapInputs<'_> {
         // run naming no system, taken in its metres.
         let (mut kept, mut why, mut assumed) = (0usize, None, Vec::new());
         let mut hold = |ds: &mut Dataset| -> Result<(), String> {
-            if ds.geometry_type == rustgis_data::GeometryType::None {
+            if ds.geometry_type == rustgis_data::GeometryType::None && !ds.features.rows().any(|f| f.geometry().is_some()) {
                 return Ok(());
             }
             match (self.work, project) {

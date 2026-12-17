@@ -512,6 +512,19 @@ fn calculate_geometry_measures_an_engineering_drawing_in_local_metres() {
     s.run("edit.calculateGeometry", &x("projected")).unwrap();
     let ds = &s.map().layer_by_name("Wells").unwrap().dataset;
     assert_eq!(ds.value(0, ds.field_index("x_projected").unwrap()).as_f64(), Some(250.5));
+    // An empty drawing geometry measures as null, matching the georeferenced path.
+    add(
+        &mut s,
+        "EmptyLines",
+        r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[]}}]}"#,
+    );
+    s.run(
+        "edit.calculateGeometry",
+        &json!({"layer": "EmptyLines", "field": "len_m", "create": true, "property": "length", "unit": "m", "scope": "all"}),
+    )
+    .unwrap();
+    let empty_ds = &s.map().layer_by_name("EmptyLines").unwrap().dataset;
+    assert_eq!(empty_ds.value(0, empty_ds.field_index("len_m").unwrap()), &rustgis_data::Value::Null);
 }
 
 #[test]
