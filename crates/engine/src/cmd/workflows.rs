@@ -390,9 +390,21 @@ fn read_ground(input: &Input, part: rustgis_data::raster::Part) -> Ground {
 /// a file to read ([`ground_part`]).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn ground_ahead(input: Input, along: Along, command: &'static str) -> Option<super::reads::ReadWork> {
+    if drawing_refused(&input, command).is_err() {
+        return None;
+    }
     let part = ground_part(&input, &along)?;
     let key = ground_key(&input, &along, command);
     Some(super::reads::ahead(command, key, move || read_ground(&input, part)))
+}
+
+/// Why `command` can't read the ground of `input` along its lines: they are longitude/latitude,
+/// measured on the ellipsoid, and a local engineering drawing has no place on the globe (#1971).
+fn drawing_refused(input: &Input, command: &str) -> Result<(), String> {
+    if input.held.crs != Crs::Engineering {
+        return Ok(());
+    }
+    Err(format!("{command} works on the globe, where {}, a local engineering drawing, has no place", input.layer_name))
 }
 
 /// The ground a command reads along lines (Line Of Sight, the profiles), `along` them (#4597). A
@@ -406,6 +418,7 @@ pub(crate) fn ground_ahead(input: Input, along: Along, command: &'static str) ->
 /// [`rustgis_data::loss::LossCode::ApproximatedOverview`], with the size read and the raster's, as
 /// are values rounded as the file was read.
 pub(crate) fn ground_along(s: &mut Session, input: &Input, along: &Along, command: &str) -> Result<Read, String> {
+    drawing_refused(input, command)?;
     let held = &input.held;
     let full = held.overview;
     // The browser has no files to read by path.

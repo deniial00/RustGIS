@@ -225,6 +225,48 @@ fn a_georeferenced_raster_layer_file_stays_off_an_engineering_drawing() {
     assert_eq!(s.project.maps[drawing].layers.len(), 1);
 }
 
+/// A raster of `crs` named `name`, 2 × 2 cells of 1 m from (0, 2).
+fn small_raster(name: &str, crs: Crs) -> rustgis_data::raster::Raster {
+    let gt = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+    let gray = rustgis_data::raster::ColorHint::Gray;
+    rustgis_data::raster::Raster::new(name, 2, 2, vec![vec![1.0; 4]], gt, crs, None, gray, "Float32").unwrap()
+}
+
+/// A scan on a drawing's map placed by longitude/latitude would have a place on the globe on the
+/// drawing's map: refused, the scan and the map left as they were.
+#[test]
+fn a_scan_on_an_engineering_map_is_not_placed_on_the_globe() {
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let mut scan = small_raster("scan", Crs::LonLat);
+    let bytes = rustgis_data::raster::geotiff::write(&scan, 0).unwrap();
+    scan.georeferenced = false;
+    crate::cmd::raster::add_raster(&mut s, "scan", rustgis_map::RasterLayer::from_bytes(scan, "scan.tif", bytes)).unwrap();
+    assert_eq!(s.map().projection, Projection::Engineering);
+    let points = json!({"layer": "scan", "points": [[0, 0, 10.0, 50.0], [2, 2, 10.1, 49.9]]});
+    let e = s.run("raster.georeference", &points).unwrap_err();
+    assert!(e.contains("can't show it placed by longitude/latitude"), "{e}");
+    let scan = s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert!(!scan.georeferenced);
+    assert_eq!(s.map().projection, Projection::Engineering);
+}
+
+/// Profiles and Line Of Sight read the ground along lines of longitude/latitude, measured on the
+/// ellipsoid: refused on a raster drawing, as on the globe it has no place.
+#[test]
+fn ground_along_lines_is_refused_on_an_engineering_raster() {
+    let mut s = Session::new(Project::default());
+    crate::cmd::raster::add_raster(
+        &mut s,
+        "dem",
+        rustgis_map::RasterLayer::from_path(small_raster("dem", Crs::Engineering), "/nonexistent/dem.tif"),
+    )
+    .unwrap();
+    let sight = json!({"layer": "dem", "from": [0.000001, 0.000001], "to": [0.00001, 0.00001]});
+    let e = s.run("analysis.lineOfSight", &sight).unwrap_err();
+    assert!(e.contains("Line Of Sight works on the globe, where dem, a local engineering drawing"), "{e}");
+}
+
 /// A raster read in place (a web address's) has a place on the globe: added on a drawing's map,
 /// it goes to a map of its own before it is read.
 #[test]

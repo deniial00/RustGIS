@@ -230,6 +230,20 @@ fn replace(s: &mut Session, layer: &str, r: Raster) -> CmdResult {
 /// [`replace`], with the new pixels already in a layer (kept in a file, say, not embedded).
 fn replace_layer(s: &mut Session, layer: &str, mut new: rustgis_map::RasterLayer) -> CmdResult {
     let id = s.map().layer_by_name(layer).map(|l| l.id).ok_or_else(|| format!("no raster layer '{layer}'"))?;
+    // A local engineering drawing's map and a raster with a place on the globe never go together,
+    // nor the other way round (#1971): a scan placed by longitude/latitude on a drawing's map, say.
+    // Refused, the map left as it is, rather than turned to the raster's kind.
+    let engineering = s.map().projection == rustgis_map::Projection::Engineering;
+    if let Some(system) = super::navigate::raster_system(&new)
+        && (system == Crs::Engineering) != engineering
+    {
+        let why = if engineering {
+            "a local engineering drawing's map, with no place on the globe, can't show it placed by longitude/latitude or another georeferenced system: add it to a map of its own"
+        } else {
+            "a local engineering drawing has no place on the globe, and this map shows layers with one: place it in the map's system, or add it to a map of its own"
+        };
+        return Err(format!("{layer}: {why}"));
+    }
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     if let Some(old) = &l.raster {
         new.style = old.style.clone();

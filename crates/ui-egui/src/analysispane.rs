@@ -1804,7 +1804,13 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             let residuals = app.workflow.result.as_ref().filter(|_| fitted).and_then(|r| r["residuals"].as_array());
             georef_table(ui, &mut app.workflow.georef, residuals.map(Vec::as_slice));
             ui.horizontal_wrapped(|ui| {
-                pick_button(app, ui, GCP_PURPOSE, 2, "Pick on Map");
+                // A local engineering drawing's map has no longitude/latitude to pick (#1971).
+                if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
+                    ui.add_enabled(false, egui::Button::new(tl!("Pick on Map")))
+                        .on_disabled_hover_text(tl!("A local engineering drawing's map has no place on the globe to pick points on"));
+                } else {
+                    pick_button(app, ui, GCP_PURPOSE, 2, "Pick on Map");
+                }
                 if ui.button(tl!("Add Row")).on_hover_text(tl!("Type the point's numbers yourself")).clicked() {
                     app.workflow.georef.push((true, Default::default()));
                 }
