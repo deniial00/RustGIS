@@ -1370,7 +1370,7 @@ fn view_of(s: &Session) -> Value {
     let c = &s.map().camera;
     // A local engineering drawing's map shows no place on the globe (#1971).
     let center = (s.map().projection != rustgis_map::Projection::Engineering).then(|| c.center_lonlat()).map(|c| [c.x, c.y]);
-    json!({"center": center, "scale": c.scale(), "projection": s.map().projection.code(), "bearing": c.bearing, "pitch": c.pitch})
+    json!({"center": center, "scale": s.map().scale(), "projection": s.map().projection.code(), "bearing": c.bearing, "pitch": c.pitch})
 }
 
 impl Session {

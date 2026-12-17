@@ -166,4 +166,9 @@ fn engineering_shapes_measure_in_local_metres_away_from_the_origin() {
     assert!((area - 10_000.0).abs() < 1e-6, "{area}");
     let perimeter = ds.wgs84_measure(g, Measure::Perimeter).unwrap().unwrap();
     assert!((perimeter - 400.0).abs() < 1e-9, "{perimeter}");
+    // Drawing conversions stay reversible outside Web Mercator's ±85.05° latitude clamp.
+    let t = Crs::Engineering.transformer().unwrap();
+    let far = rustgis_geom::Coord::new(10.0, 30_000_000.0);
+    let back = t.from_lonlat(t.to_lonlat(far).unwrap()).unwrap();
+    assert!((back.x - far.x).abs() < 1e-6 && (back.y - far.y).abs() < 1e-6, "{back:?}");
 }

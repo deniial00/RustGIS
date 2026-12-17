@@ -1804,6 +1804,7 @@ pub(crate) fn kind_refused(map: &Map, engineering: bool, name: &str) -> Option<S
 /// the paper basemap. How many tile layers it removed, for [`say_tiles_removed`].
 pub(crate) fn ready_map(m: &mut Map, engineering: bool) -> usize {
     if engineering {
+        m.body = "earth".into();
         m.set_projection(Projection::Engineering);
         m.basemap = Basemap::Blank;
         // Latitudes and longitudes it has none of; turning them on is refused (`graticule`).

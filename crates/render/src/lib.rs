@@ -4907,8 +4907,11 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
         let name: std::sync::Arc<str> = layer.name.as_str().into();
         let mut here: Vec<(f64, UprightMarker)> = Vec::new();
         // Boxes in longitude/latitude for the view distance, from the dataset's own coordinates:
-        // none is drawn when they can't be converted, as `within_view_distance` draws none.
-        let to_lonlat = clip.and_then(|_| layer.dataset.drawn_conversion().ok());
+        // none is drawn when they can't be converted, as `within_view_distance` draws none. A
+        // local engineering drawing clips in planar metres instead (#1971).
+        let engineering = layer.dataset.coord_crs() == rustgis_data::raster::Crs::Engineering;
+        let to_lonlat = clip.filter(|_| !engineering).and_then(|_| layer.dataset.drawn_conversion().ok());
+        let local_clip = clip.filter(|_| engineering).map(|(c, d)| (rustgis_geom::lonlat_to_merc_unclamped(c), d));
         let selected_rows = layer.selection_mask();
         for (row, g) in layer.projected_cache().iter().enumerate() {
             if rows.get(row) != Some(&true) {
@@ -4919,18 +4922,30 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
                 Some(Geometry::MultiPoint(v)) => v,
                 _ => continue,
             };
-            let lonlat = clip.and_then(|_| {
-                let own = layer.dataset.features.geometry(row)?.extent();
-                Some(to_lonlat.as_ref().map_or(rustgis_geom::Extent::EMPTY, |t| t.feature_extent(&own)))
-            });
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer and the map view test it alike"
-            )]
-            if let (Some((centre, d)), Some(e)) = (clip, lonlat) {
-                let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
-                if e.is_empty() || rustgis_geom::haversine_m(centre, near) > d {
+            if let Some((local, d)) = local_clip {
+                let own = layer.dataset.features.geometry(row).map(Geometry::extent).filter(|e| !e.is_empty());
+                let keep = local.is_finite()
+                    && own.is_some_and(|e| {
+                        let near = Coord::new(local.x.clamp(e.min_x, e.max_x), local.y.clamp(e.min_y, e.max_y));
+                        (local.x - near.x).hypot(local.y - near.y) <= d
+                    });
+                if !keep {
                     continue;
+                }
+            } else {
+                let lonlat = clip.and_then(|_| {
+                    let own = layer.dataset.features.geometry(row)?.extent();
+                    Some(to_lonlat.as_ref().map_or(rustgis_geom::Extent::EMPTY, |t| t.feature_extent(&own)))
+                });
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer and the map view test it alike"
+                )]
+                if let (Some((centre, d)), Some(e)) = (clip, lonlat) {
+                    let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
+                    if e.is_empty() || rustgis_geom::haversine_m(centre, near) > d {
+                        continue;
+                    }
                 }
             }
             let mut symbol = styler.symbol(row);

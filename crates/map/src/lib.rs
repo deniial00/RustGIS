@@ -4796,8 +4796,12 @@ impl Map {
         camera.res * self.ground_per_unit(camera.center)
     }
 
-    /// The celestial body the map is on (the Earth for an unknown id).
+    /// The celestial body the map is on (the Earth for an unknown id, or on a local engineering
+    /// drawing's map, whose metres are never scaled by another body's radius).
     pub fn body(&self) -> &'static rustgis_geom::Body {
+        if self.projection == Projection::Engineering {
+            return rustgis_geom::Body::get("earth");
+        }
         rustgis_geom::Body::get(&self.body)
     }
 
@@ -5147,6 +5151,22 @@ impl Map {
     reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer, the map's hit tests and the map view test it alike"
 )]
 pub fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, centre: Coord, d: f64) {
+    // A local engineering drawing is clipped by planar metres on its own plane, never through a
+    // Mercator latitude cosine (#1971).
+    if dataset.coord_crs() == rustgis_data::raster::Crs::Engineering {
+        let local = rustgis_geom::lonlat_to_merc_unclamped(centre);
+        for (r, keep) in rows.iter_mut().enumerate() {
+            if *keep {
+                let e = dataset.features.geometry(r).map(rustgis_data::Geometry::extent).filter(|e| !e.is_empty());
+                *keep = local.is_finite()
+                    && e.is_some_and(|e| {
+                        let near = Coord::new(local.x.clamp(e.min_x, e.max_x), local.y.clamp(e.min_y, e.max_y));
+                        (local.x - near.x).hypot(local.y - near.y) <= d
+                    });
+            }
+        }
+        return;
+    }
     // Each box in longitude/latitude, from the dataset's own coordinates: none is drawn when they
     // can't be converted, as `Layer::projected_in` draws none.
     let to = dataset.drawn_conversion().ok();
@@ -5831,6 +5851,20 @@ mod tests {
         for at in [Coord::new(0.0, 0.0), Coord::new(0.0, 5_000_000.0)] {
             assert_eq!(map.ground_per_unit(at), 1.0);
         }
+        // Another body's radius never scales an engineering drawing's metres.
+        map.body = "mars".into();
+        assert_eq!(map.ground_per_unit(Coord::new(0.0, 5_000_000.0)), 1.0);
+        // View clipping on an engineering drawing measures planar metres, not Mercator-shrunk degrees.
+        let mut eng = rustgis_data::Dataset::new("P", rustgis_data::GeometryType::Point, vec![]);
+        eng.hold_in(rustgis_data::raster::Crs::Engineering).unwrap();
+        eng.push(Some(rustgis_data::Geometry::Point(Coord::new(100.0, 10_000_000.0))), vec![]);
+        let mut keep = vec![true];
+        let centre = rustgis_geom::merc_to_lonlat(Coord::new(0.0, 10_000_000.0));
+        within_view_distance(&mut keep, &eng, centre, 75.0);
+        assert_eq!(keep, vec![false], "100 m separation exceeds 75 m clip distance");
+        keep[0] = true;
+        within_view_distance(&mut keep, &eng, centre, 125.0);
+        assert_eq!(keep, vec![true], "100 m separation fits within 125 m clip distance");
         assert!(!map.draws_world_outline());
         assert_eq!(map.own_system(), Some(rustgis_data::raster::Crs::Engineering));
         let flat = map.flat();

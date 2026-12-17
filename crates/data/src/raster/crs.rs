@@ -961,7 +961,9 @@ impl Crs {
         match self {
             Crs::LonLat => Ok(Transformer { kind: Kind::LonLat, mark: None }),
             // Laid on Web Mercator's plane: one unit is one Web Mercator metre, its origin at 0°, 0°.
-            Crs::WebMercator | Crs::Engineering => Ok(Transformer { kind: Kind::Merc, mark: None }),
+            Crs::WebMercator => Ok(Transformer { kind: Kind::Merc, mark: None }),
+            // Local engineering metres laid on Web Mercator's plane without the ±85.05° latitude clamp (#1971).
+            Crs::Engineering => Ok(Transformer { kind: Kind::Engineering, mark: None }),
             // From terrio-crs's EPSG catalog, as a WKT naming the same system is read: both put a
             // place at the same point, where PROJ 9.8.1 does. A code it can't build goes by its
             // bundled PROJ definition.
@@ -1962,6 +1964,8 @@ fn comes_back(c: Coord, back: Coord, pole: f64) -> bool {
 enum Kind {
     LonLat,
     Merc,
+    /// Local engineering metres laid on Web Mercator's plane, reversible outside ±85.05° (#1971).
+    Engineering,
     /// Computed by terrio-crs, in both directions.
     Terrio(std::sync::Arc<Live>),
 }
@@ -2686,6 +2690,7 @@ impl std::fmt::Debug for Transformer {
         match &self.kind {
             Kind::LonLat => write!(f, "Transformer(lonlat)"),
             Kind::Merc => write!(f, "Transformer(mercator)"),
+            Kind::Engineering => write!(f, "Transformer(engineering)"),
             Kind::Terrio(live) => write!(f, "Transformer({})", live.first.params.as_ref().map_or("?", |p| p.method.as_str())),
         }
     }
@@ -2812,7 +2817,7 @@ impl Transformer {
     pub(crate) fn to_lonlat_unnoted(&self, c: Coord) -> Option<Coord> {
         let out = match &self.kind {
             Kind::LonLat => c,
-            Kind::Merc => merc_to_lonlat(c),
+            Kind::Merc | Kind::Engineering => merc_to_lonlat(c),
             Kind::Terrio(live) => {
                 let t = live.now();
                 // A latitude past a pole is no place (terrio-crs would fold it back to one): past
@@ -2893,6 +2898,7 @@ impl Transformer {
         let out = match &self.kind {
             Kind::LonLat => c,
             Kind::Merc => lonlat_to_merc(c),
+            Kind::Engineering => rustgis_geom::lonlat_to_merc_unclamped(c),
             Kind::Terrio(live) => {
                 if !c.is_finite() || c.y.abs() > 90.0 + 1e-9 {
                     return None;
@@ -2912,7 +2918,7 @@ impl Transformer {
     pub fn is_geographic(&self) -> bool {
         match &self.kind {
             Kind::LonLat => true,
-            Kind::Merc => false,
+            Kind::Merc | Kind::Engineering => false,
             Kind::Terrio(live) => live.first.geographic,
         }
     }
@@ -2961,7 +2967,7 @@ impl Transformer {
     /// Web Mercator to native coordinates (the renderer's direction).
     pub fn from_merc(&self, c: Coord) -> Option<Coord> {
         match &self.kind {
-            Kind::Merc => Some(c),
+            Kind::Merc | Kind::Engineering => Some(c),
             _ => self.from_lonlat(merc_to_lonlat(c)),
         }
     }

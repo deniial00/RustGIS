@@ -4873,7 +4873,7 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
             // A local engineering drawing (#1971) measures on its own plane, in its metres: Web
             // Mercator's, which it is laid on.
             let engineering = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
-            let on_plane = |pts: &[Coord]| pts.iter().map(|c| rustgis_engine::geom::lonlat_to_merc(*c)).collect::<Vec<_>>();
+            let on_plane = |pts: &[Coord]| pts.iter().map(|c| rustgis_engine::geom::lonlat_to_merc_unclamped(*c)).collect::<Vec<_>>();
             #[expect(clippy::disallowed_methods, reason = "another body measures on its sphere, scaled by `Body`")]
             let measure_length = |pts: &[Coord]| {
                 if engineering {

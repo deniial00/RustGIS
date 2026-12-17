@@ -2909,6 +2909,35 @@ fn work_system(
     use rustgis_analysis::ParamKind as K;
     let plugin = spec.is_some_and(|t| rustgis_plugins::split_id(t.id).is_some());
     let Some(spec) = spec.filter(|t| t.works_in_own_system() || plugin) else { return Crs::LonLat };
+    let blank = |v: &&Value| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
+    // A plugin tool may declare an optional vector layer before the supplied drawing input (#1971):
+    // scan all supplied vector parameters so any Engineering drawing selects Crs::Engineering.
+    if plugin {
+        for kind in
+            spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers))
+        {
+            let aliases = rustgis_analysis::param_aliases(spec, kind.name);
+            let keys: &[&str] = if aliases.is_empty() { std::slice::from_ref(&kind.name) } else { aliases };
+            for value in keys.iter().filter_map(|k| params.get(*k)).filter(|v| !blank(v)) {
+                let names = if kind.kind == K::VectorLayers {
+                    rustgis_analysis::layer_list(value).unwrap_or_default()
+                } else {
+                    value.as_str().into_iter().collect()
+                };
+                for name in names {
+                    if full
+                        .get(name)
+                        .or_else(|| full.get(&name.to_ascii_lowercase()))
+                        .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset))
+                        .is_some_and(|ds| ds.coord_crs() == Crs::Engineering)
+                    {
+                        return Crs::Engineering;
+                    }
+                }
+            }
+        }
+        return Crs::LonLat;
+    }
     // The tool's first layer parameter, under its name or one of the names it also accepts
     // (Join Field's `input`), taken as the tool takes it: the first that isn't blank. A table
     // given by its number (read unconverted, [`Inputs::table`]) or by name leaves the run in
@@ -2920,7 +2949,6 @@ fn work_system(
     };
     let aliases = rustgis_analysis::param_aliases(spec, kind.name);
     let keys: &[&str] = if aliases.is_empty() { std::slice::from_ref(&kind.name) } else { aliases };
-    let blank = |v: &&Value| v.is_null() || v.as_str().is_some_and(|s| s.trim().is_empty());
     let value = keys.iter().filter_map(|k| params.get(*k)).find(|v| !blank(v)).unwrap_or(&Value::Null);
     let first = if kind.kind == K::VectorLayers {
         rustgis_analysis::layer_list(value).ok().and_then(|v| v.first().copied())
@@ -2933,7 +2961,7 @@ fn work_system(
         .or_else(|| full.get(&first.to_ascii_lowercase()))
         .or_else(|| map.layer_by_name(first).filter(|l| !l.is_raster()).map(|l| &l.dataset))
         .map(Dataset::coord_crs)
-        .filter(|c| works_in(*c) && (!plugin || *c == Crs::Engineering))
+        .filter(|c| works_in(*c))
         .unwrap_or(Crs::LonLat)
 }
 
@@ -5462,12 +5490,15 @@ fn apply_with(
             if let Some(orig) = renamed_from { json!({"table": n, "table_renamed_from": orig}) } else { json!({"table": n}) }
         }
         Output::Layers(outputs) => {
-            let mut layers = Vec::new();
+            let mut landed: Vec<(u32, usize)> = Vec::new();
             let mut tables = Vec::new();
             let mut tables_renamed = Vec::new();
             for o in outputs {
                 match o {
-                    OutputLayer::Vector(ds) => layers.push(super::layer::add_dataset(s, ds)),
+                    OutputLayer::Vector(ds) => {
+                        let id = super::layer::add_dataset(s, ds);
+                        landed.push((id, s.project.active_map));
+                    }
                     OutputLayer::Raster { name, file_name, bytes } => {
                         // One unreadable output doesn't undo the others: it's reported instead. In
                         // physical units, as a file added is: a GeoTIFF a program or a plugin wrote
@@ -5485,7 +5516,7 @@ fn apply_with(
                         match added {
                             Ok(v) => {
                                 if let Some(id) = v.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()) {
-                                    layers.push(id);
+                                    landed.push((id, s.project.active_map));
                                 }
                             }
                             Err(e) => result.messages.push(e),
@@ -5500,7 +5531,19 @@ fn apply_with(
                     }
                 }
             }
+            // Outputs in local engineering vs georeferenced systems land on maps of their own
+            // (#1971): active-map ids go in `layers`, and the rest are named by map in `onOtherMaps`.
+            let here = s.project.active_map;
+            let layers: Vec<u32> = landed.iter().filter(|(_, m)| *m == here).map(|(id, _)| *id).collect();
+            let elsewhere: Vec<Value> = landed
+                .iter()
+                .filter(|(_, m)| *m != here)
+                .map(|(id, m)| json!({"map": s.project.maps.get(*m).map(|m| m.name.as_str()), "layer": id}))
+                .collect();
             let mut ret = json!({"layers": layers, "tables": tables});
+            if !elsewhere.is_empty() {
+                ret["onOtherMaps"] = Value::Array(elsewhere);
+            }
             if !tables_renamed.is_empty() {
                 ret["tables_renamed"] = json!(tables_renamed);
             }
@@ -5534,7 +5577,18 @@ fn apply_with(
     if empty_before && !ids.is_empty() {
         s.zoom_to_layers(&ids, rustgis_map::ExtentOf::All);
     }
-    let outputs = ids.iter().filter_map(|id| s.map().layer(*id).map(|l| l.name.clone())).collect();
+    let mut outputs: Vec<String> = ids.iter().filter_map(|id| s.map().layer(*id).map(|l| l.name.clone())).collect();
+    if let Some(other) = out.get("onOtherMaps").and_then(Value::as_array) {
+        for entry in other {
+            if let (Some(map_name), Some(lid)) =
+                (entry.get("map").and_then(Value::as_str), entry.get("layer").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()))
+                && let Some(layer_name) =
+                    s.project.maps.iter().find(|m| m.name == map_name).and_then(|m| m.layer(lid)).map(|l| l.name.clone())
+            {
+                outputs.push(layer_name);
+            }
+        }
+    }
     s.push_gp_record(GpRecord { tool: name, id, params, command, at, ok: true, messages: result.messages, millis, outputs });
     if s.project.gp_history.len() > 500 {
         s.project.gp_history.remove(0);
