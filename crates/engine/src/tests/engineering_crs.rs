@@ -532,6 +532,18 @@ fn an_engineering_drawing_exports_only_where_it_keeps_its_metres() {
     let text = std::fs::read_to_string(&obj).unwrap();
     let widest = text.lines().filter_map(|l| l.strip_prefix("v ")?.split(' ').next()?.parse::<f64>().ok()).fold(0.0, f64::max);
     assert!((widest - 100.0).abs() < 1e-3, "{widest}");
+    // A 3D model far past Web Mercator's ±20,037,508 m latitude band keeps its local y span unclamped.
+    add(
+        &mut s,
+        "FarSection",
+        r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"ENGINEERING"}},"features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,30000000],[100,30000000],[100,30000100],[0,30000100],[0,30000000]]]}}]}"#,
+    );
+    let far_obj = dir.file("far.obj");
+    s.run("share.export3d", &json!({"layer": "FarSection", "path": far_obj, "height": 10})).unwrap();
+    let far_text = std::fs::read_to_string(&far_obj).unwrap();
+    let deepest =
+        far_text.lines().filter_map(|l| l.strip_prefix("v ")?.split(' ').nth(2)?.parse::<f64>().ok().map(f64::abs)).fold(0.0, f64::max);
+    assert!((deepest - 100.0).abs() < 1e-3, "{deepest}");
     // A CSV's x and y columns are its metres too.
     add(
         &mut s,

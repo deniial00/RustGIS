@@ -83,7 +83,7 @@ fn point_geojson(c: Coord) -> String {
 /// The place on a local engineering drawing's map (#1971) as a GeoJSON point feature in the
 /// drawing's own metres, named ENGINEERING as Add Data reads it back.
 fn engineering_point_geojson(c: Coord) -> String {
-    let m = rustgis_engine::geom::lonlat_to_merc(c);
+    let m = rustgis_engine::geom::lonlat_to_merc_unclamped(c);
     let f = json!({"type": "FeatureCollection", "crs": {"type": "name", "properties": {"name": "ENGINEERING"}},
         "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [m.x, m.y]}, "properties": {}}]});
     serde_json::to_string_pretty(&f).unwrap_or_default()

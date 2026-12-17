@@ -1712,12 +1712,13 @@ fn layer_mesh(s: &Session, p: &Value, keep_lines: bool, out: Output<'_>) -> Resu
     if e.is_empty() {
         return Err("the layer has no geometry".into());
     }
-    let origin = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(e.min_x, e.min_y));
+    let to_plane = if engineering { rustgis_geom::lonlat_to_merc_unclamped } else { rustgis_geom::lonlat_to_merc };
+    let origin = to_plane(rustgis_geom::Coord::new(e.min_x, e.min_y));
     // Web Mercator stretches distances by 1/cos(latitude); shrink back at the layer's centre. A
     // drawing's plane is its own metres.
     let k = if engineering { 1.0 } else { e.center().y.to_radians().cos().abs().max(0.01) };
     let xy = |c: rustgis_geom::Coord| {
-        let m = rustgis_geom::lonlat_to_merc(c);
+        let m = to_plane(c);
         ((m.x - origin.x) * k, (m.y - origin.y) * k)
     };
     // A download's mesh is held to the most it can be estimated at when its file fits the room,

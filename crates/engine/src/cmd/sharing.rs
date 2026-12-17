@@ -1592,12 +1592,14 @@ fn gltf(m: &Map, view: (f64, f64), out: Output<'_>) -> Result<SceneBytes, String
     let most = MAX_SCENE_BYTES.min(out.most() / 4 * 3);
     let too_large =
         || if most < MAX_SCENE_BYTES { out.refusal() } else { "the scene would be too large; share fewer features".to_string() };
+    let engineering = m.projection == rustgis_map::Projection::Engineering;
+    let to_plane = if engineering { rustgis_geom::lonlat_to_merc_unclamped } else { rustgis_geom::lonlat_to_merc };
     let c = m.center_lonlat();
-    let origin = rustgis_geom::lonlat_to_merc(c);
+    let origin = to_plane(c);
     // A local engineering drawing's map is drawn in its own metres (#1971).
-    let k = if m.projection == rustgis_map::Projection::Engineering { 1.0 } else { c.y.to_radians().cos().abs().max(0.01) };
+    let k = if engineering { 1.0 } else { c.y.to_radians().cos().abs().max(0.01) };
     let xy = |p: Coord| {
-        let q = rustgis_geom::lonlat_to_merc(p);
+        let q = to_plane(p);
         (((q.x - origin.x) * k) as f32, (-(q.y - origin.y) * k) as f32)
     };
     let mut buffer: Vec<u8> = Vec::new();

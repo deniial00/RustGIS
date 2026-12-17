@@ -2929,7 +2929,11 @@ fn work_system(
                         .get(name)
                         .or_else(|| full.get(&name.to_ascii_lowercase()))
                         .or_else(|| map.layer_by_name(name).filter(|l| !l.is_raster()).map(|l| &l.dataset))
-                        .is_some_and(|ds| ds.coord_crs() == Crs::Engineering)
+                        .is_some_and(|ds| {
+                            ds.coord_crs() == Crs::Engineering
+                                && (ds.geometry_type != rustgis_data::GeometryType::None
+                                    || ds.features.rows().any(|f| f.geometry().is_some()))
+                        })
                     {
                         return Crs::Engineering;
                     }

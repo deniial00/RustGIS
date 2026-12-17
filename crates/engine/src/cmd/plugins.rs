@@ -1336,7 +1336,12 @@ fn seen(s: &mut Session, view: &Value) -> Seen {
         }
     };
     let map = s.map();
-    let view = hash(&|h| view.to_string().hash(h));
+    let view = hash(&|h| {
+        view.to_string().hash(h);
+        if map.projection == rustgis_map::Projection::Engineering {
+            (map.camera.center.x.to_bits(), map.camera.center.y.to_bits()).hash(h);
+        }
+    });
     // The rest is a few numbers a layer: looked at every frame.
     let layers = hash(&|h| {
         (styled, s.active_layer).hash(h);
