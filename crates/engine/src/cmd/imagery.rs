@@ -402,6 +402,8 @@ fn view_in_map_system(s: &Session) -> Result<(rustgis_geom::Extent, Crs), String
                 Some(c) => c,
                 None => Crs::parse(&rustgis_map::projection::lookup(code)?.0)?,
             },
+            // A local engineering drawing's view is in its own metres (#1971).
+            rustgis_map::Projection::Engineering => Crs::Engineering,
             _ => Crs::WebMercator,
         };
         if [e.min_x, e.min_y, e.max_x, e.max_y].iter().any(|v| !v.is_finite()) || e.is_empty() {
@@ -3598,6 +3600,11 @@ fn measure(s: &mut Session, p: &Value) -> CmdResult {
     }
     let pts: Vec<Coord> = given.iter().map(point).collect::<Result<_, _>>()?;
     let kind = ps(p, "kind").ok_or("kind is required")?;
+    // Its points are longitude/latitude, measured on the ellipsoid, which a local engineering
+    // drawing's map has none of (#1971).
+    if s.map().projection == rustgis_map::Projection::Engineering {
+        return Err("Mensuration works on the globe, where a local engineering drawing has no place: the Measure tool measures a drawing in its metres".into());
+    }
     let dem = super::given_layer_name(s.map(), p, "layer")?.map(|n| raster_named(s, n)).transpose()?;
     // A scan's heights would be read at the made-up place it is laid.
     if let Some(d) = &dem {

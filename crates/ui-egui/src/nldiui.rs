@@ -126,6 +126,11 @@ pub fn click(app: &mut RustGisApp, c: Coord) -> bool {
     if !wants_click(app) {
         return false;
     }
+    // A local engineering drawing's map has no place on the globe to trace a river from (#1971).
+    if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
+        app.ui.nldi.error = Some(tl!("A local engineering drawing's map has no place on the globe to trace a river from").to_string());
+        return true;
+    }
     let st = &mut app.ui.nldi;
     st.lon = format!("{:.5}", c.x);
     st.lat = format!("{:.5}", c.y);

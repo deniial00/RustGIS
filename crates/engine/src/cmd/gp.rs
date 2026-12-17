@@ -4565,6 +4565,13 @@ fn buffer_point(s: &mut Session, p: &Value) -> CmdResult {
     if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
         return Err("longitude must be within ±180 and latitude within ±90".into());
     }
+    // Its point is longitude/latitude, which a local engineering drawing's map has none of (#1971).
+    if s.map().projection == rustgis_map::Projection::Engineering {
+        return Err(
+            "Buffer Point works on the globe, where a local engineering drawing has no place: buffer a point layer of the drawing instead"
+                .into(),
+        );
+    }
     let mut ds = Dataset::new("Clicked point", GeometryType::Point, Vec::new());
     ds.push_next(Some(Geometry::Point(rustgis_geom::Coord::new(lon, lat))), Vec::new());
     let mut params = json!({"input": ds.name, "distance": p.get("distance").cloned().unwrap_or(Value::Null)});

@@ -249,6 +249,22 @@ fn a_scan_on_an_engineering_map_is_not_placed_on_the_globe() {
     let scan = s.map().layer_by_name("scan").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
     assert!(!scan.georeferenced);
     assert_eq!(s.map().projection, Projection::Engineering);
+    // Fitted to the view, it is placed in the drawing's metres, which no raster file holds yet.
+    s.view_size = (800.0, 600.0);
+    let e = s.run("raster.georeference", &json!({"layer": "scan", "extent": "view"})).unwrap_err();
+    assert!(e.contains("local engineering system can't be written to a GeoTIFF"), "{e}");
+}
+
+/// Commands that take a place as longitude/latitude on the globe are refused on a drawing's map:
+/// Mensuration and Buffer Point.
+#[test]
+fn lonlat_places_are_refused_on_an_engineering_map() {
+    let mut s = Session::new(Project::default());
+    add(&mut s, "Section", SECTION);
+    let measure = json!({"kind": "distance", "points": [[0.0, 0.0], [0.001, 0.0]]});
+    assert!(s.run("raster.measure", &measure).unwrap_err().contains("Mensuration works on the globe"));
+    let buffer = json!({"lon": 0.0, "lat": 0.0, "distance": 10});
+    assert!(s.run("gp.bufferPoint", &buffer).unwrap_err().contains("Buffer Point works on the globe"));
 }
 
 /// Profiles and Line Of Sight read the ground along lines of longitude/latitude, measured on the
