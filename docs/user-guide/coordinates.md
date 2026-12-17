@@ -59,7 +59,8 @@ or with polar axes, or with axes pointing west or south, is refused.
 A drawing is never given a place on the globe:
 
 - It goes on a map of its own, drawn on plain paper in its metres, with no basemap, web tiles or
-  graticule. A georeferenced layer added there goes to another map, and the other way round.
+  graticule. A georeferenced layer or web tiles added there go to another map, and the other way
+  round.
 - Lengths, areas and Calculate Geometry measure it on its plane, in metres. Tools that work in a
   layer's own plane (buffers, overlays, clips and the like) run on it and their results stay in
   its metres; tools that work on the globe, and a run that mixes a drawing with georeferenced
@@ -70,7 +71,9 @@ A drawing is never given a place on the globe:
 - What answers in longitude/latitude has none to give on a drawing's map: its centre and a
   drawing layer's extent are left out of the project's information (a layer gives its extent in
   its own metres instead), and map links, bookmark files, Select by Radius, Neighborhood Explorer
-  and position conversion are refused there.
+  and position conversion are refused there, as are Mensuration, Buffer Point, and placing a
+  raster there by longitude/latitude when georeferencing it. Profiles and Line Of Sight refuse a
+  raster drawing.
 
 ## Coordinate system definitions
 
