@@ -50,6 +50,9 @@ struct Geo {
     local: Option<String>,
     /// The linear unit of a local system (ProjLinearUnitsGeoKey: 9001 for metres), when it gives one.
     local_unit: Option<u16>,
+    /// Whether `local` is the GeoTIFF citation's, as a `LOCAL_CS` is written: a name only in the
+    /// geographic citation names a geographic system, never a local one.
+    local_cs: bool,
 }
 
 impl Geo {
@@ -65,11 +68,15 @@ impl Geo {
         }
         let mut replaced_crs = false;
         if let Some(crs) = pam.crs {
-            replaced_crs = self.crs.is_some_and(|embedded| embedded != crs) || self.unknown_epsg.is_some() || self.custom_error.is_some();
+            replaced_crs = self.crs.is_some_and(|embedded| embedded != crs)
+                || self.unknown_epsg.is_some()
+                || self.custom_error.is_some()
+                || self.engineering();
             self.crs = Some(crs);
             self.custom_error = None;
             self.unknown_epsg = None;
             self.local = None;
+            self.local_cs = false;
         }
         let replaced = match (replaced_grid, replaced_crs) {
             (true, true) => "its .aux.xml sidecar's transform and coordinate system override the GeoTIFF's embedded georeferencing",
@@ -141,7 +148,7 @@ pub(super) fn read_image_grid_with_pam<R: Read + Seek>(input: R, pam: Option<&su
         }
         // The system the shown raster was placed in when the file's own doesn't place it.
         // A local system in metres, or of no unit, is a local engineering drawing, as shown (#1971).
-        let engineering = (geo.local.is_some() && geo.local_unit.is_none_or(|u| u == 9001)).then_some(Crs::Engineering);
+        let engineering = geo.engineering().then_some(Crs::Engineering);
         let crs = geo.crs.or(given).or(engineering).ok_or_else(|| match geo.unknown_epsg {
             Some(code) => err(super::crs::unusable_epsg(code)),
             None => err(geo.custom_error.as_deref().unwrap_or("image grid requires a recognised embedded coordinate system")),
@@ -393,6 +400,7 @@ fn geo_tags_with_keys<R: Read + Seek>(dec: &mut Decoder<R>, keys: &[u16], pam: O
         .map(|t| t.trim().trim_end_matches('|').trim().to_string())
         .filter(|t| !t.is_empty());
     let local_unit = local.as_ref().and(key(3076));
+    let local_cs = local.is_some() && citation(1026).is_some();
     Ok(Geo {
         transform,
         affine,
@@ -404,6 +412,7 @@ fn geo_tags_with_keys<R: Read + Seek>(dec: &mut Decoder<R>, keys: &[u16], pam: O
         referenced,
         local,
         local_unit,
+        local_cs,
     })
 }
 
@@ -473,6 +482,12 @@ pub const IN_PARTS_NO_SCAN: &str = "the browser can't open a GeoTIFF this large 
 pub const IN_PARTS: &str = "open it in the desktop app or with the command line, with \"crs\" (such as EPSG:32633) or \"as\": \"scan\" (a GeoTIFF this large is read in the browser in parts, which take neither)";
 
 impl Geo {
+    /// Whether the keys describe a local engineering drawing (#1971): a `LOCAL_CS` named in the
+    /// GeoTIFF citation, in metres or of no unit.
+    fn engineering(&self) -> bool {
+        self.crs.is_none() && self.local_cs && self.local_unit.is_none_or(|u| u == 9001)
+    }
+
     /// Why the file's coordinate system doesn't place it, without a way out.
     fn why_unplaced(&self) -> String {
         match (&self.local, &self.custom_error, self.unknown_epsg) {
@@ -531,6 +546,7 @@ impl Geo {
             referenced: false,
             local: None,
             local_unit: None,
+            local_cs: false,
         }
     }
 }
@@ -544,29 +560,37 @@ pub(crate) struct CogGeo {
 }
 
 /// A cloud-optimised GeoTIFF's coordinate system, georeferencing and no-data value, from its first
-/// image (as [`read`] finds them); `None` for a rotated or skewed image, or one with no GeoTIFF
-/// tags (a scan), which is read whole.
-pub(crate) fn cog_geo<R: Read + Seek>(dec: &mut Decoder<R>, pam: Option<&super::pam::Pam>) -> Result<Option<CogGeo>> {
+/// image (as [`read`] finds them); for one read whole instead, why: a rotated or skewed image, one
+/// with no GeoTIFF tags (a scan), or a local engineering drawing.
+pub(crate) fn cog_geo<R: Read + Seek>(
+    dec: &mut Decoder<R>,
+    pam: Option<&super::pam::Pam>,
+) -> Result<std::result::Result<CogGeo, &'static str>> {
     let mut geo = geo_tags(dec, pam)?;
     let pam_override = geo.apply_pam_grid(pam);
     if geo.affine.is_some() || !geo.referenced {
-        return Ok(None);
+        return Ok(Err("a rotated image, or one without coordinates, is read whole"));
+    }
+    // A local engineering drawing (#1971) is read whole, as a drawing's features are: read in
+    // place, the map it goes to is chosen before its system is known, and a system given for it
+    // is taken only by a whole read.
+    if geo.engineering() {
+        return Ok(Err(ENGINEERING_WHOLE));
     }
     let assumed = geo.crs.is_none() && geo.geographic_model;
     let crs = match geo.crs {
         Some(c) => c,
         None if geo.geographic_model => Crs::LonLat,
-        // A local engineering drawing in metres (#1971); without a unit, read whole, which says
-        // it is taken for metres.
-        None if geo.local.is_some() && geo.local_unit == Some(9001) => Crs::Engineering,
-        None if geo.local.is_some() && geo.local_unit.is_none() => return Ok(None),
         None => match geo.unknown_epsg {
             Some(code) => return Err(err(super::crs::unusable_epsg(code))),
             None => return Err(geo.unplaced()),
         },
     };
-    Ok(Some(CogGeo { crs, transform: geo.transform, nodata: geo.nodata_exact, assumed, pam_override }))
+    Ok(Ok(CogGeo { crs, transform: geo.transform, nodata: geo.nodata_exact, assumed, pam_override }))
 }
+
+/// Why a GeoTIFF in a local engineering system isn't read in place (#1971).
+pub(crate) const ENGINEERING_WHOLE: &str = "a local engineering drawing, with no place on the globe, is read whole";
 
 /// What reading a geographic GeoTIFF without an EPSG code assumes, said whether it is read whole or
 /// in place.
@@ -2793,7 +2817,8 @@ fn read_image(
             chosen
         }
         // A local system in metres, or of no unit, is a local engineering drawing (#1971).
-        (None, _) if geo.local.is_some() && geo.local_unit.is_none_or(|u| u == 9001) => {
+        // A coverage asked for in a system is read in it, whatever its keys say.
+        (None, asked) if geo.engineering() && !matches!(asked, Some(Asked::Service(_))) => {
             if geo.local_unit.is_none() {
                 let name = geo.local.as_deref().unwrap_or_default();
                 assumed = Some(Note::loss(
@@ -4122,13 +4147,38 @@ mod tests {
         let back = read_4500(&write(&metres, 0).unwrap(), None).unwrap();
         assert_eq!((back.crs, back.transform.origin_x, back.transform.origin_y), (Crs::Engineering, 23_500.0, 269_500.0));
         assert!(back.lost.is_empty(), "{:?}", back.lost);
-        // Written as a cloud-optimised GeoTIFF, it is read in place in the same system.
+        // Written as a cloud-optimised GeoTIFF, it is read whole, not in place, where the map it
+        // goes to would be chosen before its system is known.
         let cog = super::super::cogwrite::write(&metres, 0).unwrap();
-        match super::super::cog::layout(&Sparse::default().with_len(cog.len() as u64).with(0, cog)).unwrap() {
-            super::super::cog::Parse::Done(l) => assert_eq!(l.crs, Crs::Engineering),
-            super::super::cog::Parse::NotTiled(why) => panic!("{why}"),
+        match super::super::cog::layout(&Sparse::default().with_len(cog.len() as u64).with(0, cog.clone())).unwrap() {
+            super::super::cog::Parse::NotTiled(why) => assert_eq!(why, ENGINEERING_WHOLE),
+            super::super::cog::Parse::Done(l) => panic!("read in place in {}", l.crs.label()),
             super::super::cog::Parse::Need(a, b) => panic!("asks for {a}..{b}"),
         }
+        assert_eq!(read_4500(&cog, None).unwrap().crs, Crs::Engineering);
+        // A system given for it still wins.
+        let given = read_4500(&local_tiff(Some(Some(9001))), Some(Asked::Given(Crs::from_epsg(2056).unwrap()))).unwrap();
+        assert_eq!(given.crs, Crs::from_epsg(2056).unwrap());
+    }
+
+    /// A name only in the geographic citation names a geographic system, not a local engineering
+    /// drawing's (#1971): degrees are read as longitude/latitude, as before.
+    #[test]
+    fn a_geographic_citation_alone_is_no_engineering_drawing() {
+        use tiff::encoder::{TiffEncoder, colortype};
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut enc = TiffEncoder::new(&mut out).unwrap_or_else(|e| panic!("{e}"));
+        let mut img = enc.new_image::<colortype::Gray8>(2, 2).unwrap_or_else(|e| panic!("{e}"));
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[0.01, 0.01, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, 7.4, 47.0, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
+        img.encoder()
+            .write_tag(Tag::GeoKeyDirectoryTag, &[1u16, 1, 0, 2, 1025, 0, 1, 1, 2049, 34737, 7, 0][..])
+            .unwrap_or_else(|e| panic!("{e}"));
+        img.encoder().write_tag(Tag::GeoAsciiParamsTag, "WGS 84|").unwrap_or_else(|e| panic!("{e}"));
+        img.write_data(&[1u8, 2, 3, 4]).unwrap_or_else(|e| panic!("{e}"));
+        let r = read_4500(&out.into_inner(), None).unwrap();
+        assert_eq!(r.crs, Crs::LonLat);
+        assert!(r.lost.iter().all(|n| n.loss != Some(LossCode::AssumedEngineeringCrs)), "{:?}", r.lost);
     }
 
     fn read_4500(bytes: &[u8], asked: Option<Asked>) -> Result<Raster> {
