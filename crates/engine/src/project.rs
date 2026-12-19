@@ -2197,6 +2197,7 @@ impl Project {
                     _ => None,
                 })
                 .collect();
+            let drawing = m.projection == rustgis_map::Projection::Engineering;
             for l in &mut m.layers {
                 if let Some(z) = l.raster.as_mut().and_then(|r| r.time_zarr.as_mut()) {
                     z.repair();
@@ -2232,7 +2233,20 @@ impl Project {
                     && !(defer_point_clouds && defers_at_open(rl, &l.name, &block_dems))
                 {
                     let previous_error = rl.error.clone();
-                    if let Err(e) = rl.reload() {
+                    let reloaded = rl.reload();
+                    // A file an older version read as longitude/latitude that now reads as a local
+                    // engineering drawing, or the other way round (#1971), isn't shown on its map,
+                    // said; the project keeps it as it was saved. A layer file's map is settled as
+                    // it is added (`settle_added`).
+                    if opened
+                        && reloaded.is_ok()
+                        && let Some(why) = crate::cmd::navigate::raster_kind_refused(drawing, &l.name, rl)
+                    {
+                        rl.error = Some(why);
+                        rl.data = None;
+                        unread_rasters.add(1, &l.name);
+                    }
+                    if let Err(e) = reloaded {
                         log::warn!("{}: {e}", l.name);
                         // Imports repair the same raster again when installing its map.
                         // Off-window reads have their own notice when they land.

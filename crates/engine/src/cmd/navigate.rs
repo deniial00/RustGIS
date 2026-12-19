@@ -1767,6 +1767,22 @@ pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data
     }
 }
 
+/// Why raster `r` named `name`, as read, can't be shown on a map that is (`drawing`) or isn't a
+/// local engineering drawing's (#1971): its file holds the other kind, as a file read again may (a
+/// GeoTIFF or GeoPackage raster written since, or one an older version read as longitude/latitude).
+pub(crate) fn raster_kind_refused(drawing: bool, name: &str, r: &rustgis_map::RasterLayer) -> Option<String> {
+    let engineering = r.data.as_ref().filter(|d| d.georeferenced)?.crs == rustgis_data::raster::Crs::Engineering;
+    (engineering != drawing).then(|| {
+        if engineering {
+            format!(
+                "{name}: its file is read as a local engineering drawing, with no place on the globe, which this map can't show: add it to a map of its own"
+            )
+        } else {
+            format!("{name}: its file has a place on the globe, which a local engineering drawing's map can't show: add it to a map of its own")
+        }
+    })
+}
+
 /// Whether `map` holds a layer in a local engineering system, and whether it holds one with a
 /// place on the globe (#1971), web tiles that are data counting as such.
 fn engineering_and_georeferenced(map: &Map) -> (bool, bool) {

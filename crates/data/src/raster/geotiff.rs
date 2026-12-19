@@ -71,7 +71,7 @@ impl Geo {
             replaced_crs = self.crs.is_some_and(|embedded| embedded != crs)
                 || self.unknown_epsg.is_some()
                 || self.custom_error.is_some()
-                || self.engineering();
+                || (self.engineering() && crs != Crs::Engineering);
             self.crs = Some(crs);
             self.custom_error = None;
             self.unknown_epsg = None;
@@ -4159,6 +4159,13 @@ mod tests {
         // A system given for it still wins.
         let given = read_4500(&local_tiff(Some(Some(9001))), Some(Asked::Given(Crs::from_epsg(2056).unwrap()))).unwrap();
         assert_eq!(given.crs, Crs::from_epsg(2056).unwrap());
+        // An .aux.xml sidecar naming the same system says nothing; another overrides it, said.
+        for (srs, crs, said) in [("ENGINEERING", Crs::Engineering, false), ("EPSG:2056", Crs::from_epsg(2056).unwrap(), true)] {
+            let pam = super::super::pam::parse(&format!("<PAMDataset><SRS>{srs}</SRS></PAMDataset>"));
+            let r = read_with_pam(std::io::Cursor::new(local_tiff(Some(Some(9001)))), "g", pam.as_ref()).unwrap();
+            assert_eq!(r.crs, crs);
+            assert_eq!(r.lost.iter().any(|n| n.loss == Some(LossCode::DroppedGeoreference)), said, "{srs}: {:?}", r.lost);
+        }
     }
 
     /// A name only in the geographic citation names a geographic system, not a local engineering

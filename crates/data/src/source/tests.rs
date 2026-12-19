@@ -1615,9 +1615,14 @@ fn a_gpkg_system_without_an_epsg_code_is_read_from_its_definition() {
             }
         }
         let desktop = open_path(&p, None).unwrap();
-        let engineering = desktop.info().coordinate_system() == Some(crate::raster::Crs::Engineering);
-        assert_eq!(engineering, id == -1, "{id}");
-        drop(desktop);
+        let browser = gpkg_mem::GpkgMemSource::open_shared(Shared(Arc::new(std::fs::read(&p).unwrap())), None).unwrap();
+        for src in [desktop.as_ref(), &browser as &dyn FeatureSource] {
+            let engineering = src.info().coordinate_system() == Some(crate::raster::Crs::Engineering);
+            assert_eq!(engineering, id == -1, "{id}");
+            let assumed = src.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::AssumedEngineeringCrs)).count();
+            assert_eq!(assumed, usize::from(id == -1), "{id}: {:?}", src.info().notes.texts().collect::<Vec<_>>());
+        }
+        drop((desktop, browser));
     }
     // A row naming neither organization nor code but defining the system is read by its
     // definition, not as the system its id happens to be.

@@ -58,6 +58,14 @@ system that names no unit, and srs_id -1, are read in metres, and a notice with
 [`assumed.engineering-crs`](loss-codes.md#assumed.engineering-crs) says so; one in another unit,
 or with polar axes, or with axes pointing west or south, is refused.
 
+A drawing's file is read whole, never in place: a large GeoTIFF too, and one by its web address is
+downloaded. A GeoPackage table in the undefined Cartesian system that an older RustGIS read as
+longitude/latitude and linked in place isn't opened in place again, and its edits held as
+longitude/latitude aren't saved to it: add the table again with Add Data. A raster whose file now
+reads as the other kind than its map (a drawing on a map with a place on the globe, or the other
+way round) isn't shown there, and repairing a layer's source to such a file is refused: add it to
+a map of its own.
+
 A drawing is never given a place on the globe:
 
 - It goes on a map of its own, drawn on plain paper in its metres, with no basemap, web tiles or
