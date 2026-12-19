@@ -431,6 +431,7 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 return Err(stale());
             }
             compatible(l, dataset.geometry_type, &dataset.fields, &input.path)?;
+            super::gpkg::kind_kept(&l.name, &l.dataset, &dataset)?;
             let l = s.map_mut().layer_mut(id).ok_or("the layer no longer exists")?;
             notes.extend(l.removed_source_fields_note(&dataset.fields).map(rustgis_data::loss::Note::plain));
             l.keep_aliases(&mut dataset.fields);

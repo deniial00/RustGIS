@@ -491,12 +491,13 @@ impl Geo {
     /// Why the file's coordinate system doesn't place it, without a way out.
     fn why_unplaced(&self) -> String {
         match (&self.local, &self.custom_error, self.unknown_epsg) {
-            (Some(name), _, _) if self.local_unit.is_none_or(|u| u == 9001) => {
+            (Some(name), _, _) if self.local_cs && self.local_unit.is_none_or(|u| u == 9001) => {
                 format!("it names a local coordinate system (LOCAL_CS \"{name}\")")
             }
-            (Some(name), _, _) => {
+            (Some(name), _, _) if self.local_cs => {
                 format!("it names a local coordinate system (LOCAL_CS \"{name}\") in a unit other than metres, which RustGIS doesn't read")
             }
+            (Some(name), _, _) => format!("it names a local coordinate system (LOCAL_CS \"{name}\") that can't be placed on the map"),
             (None, Some(e), _) => {
                 format!("its own coordinate system can't be read ({})", e.strip_prefix("GeoTIFF: ").unwrap_or(e))
             }
@@ -574,7 +575,7 @@ pub(crate) fn cog_geo<R: Read + Seek>(
     // A local engineering drawing (#1971) is read whole, as a drawing's features are: read in
     // place, the map it goes to is chosen before its system is known, and a system given for it
     // is taken only by a whole read.
-    if geo.engineering() {
+    if geo.engineering() || geo.crs == Some(Crs::Engineering) {
         return Ok(Err(ENGINEERING_WHOLE));
     }
     let assumed = geo.crs.is_none() && geo.geographic_model;

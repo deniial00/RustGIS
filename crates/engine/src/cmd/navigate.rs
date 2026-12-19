@@ -1756,15 +1756,32 @@ pub(crate) fn placed_system(l: &rustgis_map::Layer) -> Option<rustgis_data::rast
 
 /// The system a raster's cells are placed in: a georeferenced one's (none for a scan); one not
 /// read yet (from a layer file, or read in place as the map draws) by the system it is to be read
-/// in when that is a local engineering drawing's (#1971), else as having a place on the globe,
-/// which is all a raster read without a system given can have here.
+/// in when that is a local engineering drawing's (#1971): given so, or a GeoTIFF on this computer
+/// or kept in the project whose header names one (a drawing is never read in place); else as
+/// having a place on the globe.
 pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data::raster::Crs> {
     use rustgis_data::raster::Crs;
     match &r.data {
         Some(d) => d.georeferenced.then_some(d.crs),
         None if r.crs.as_deref().is_some_and(Crs::names_engineering) => Some(Crs::Engineering),
+        None if r.crs.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
         None => Some(Crs::LonLat),
     }
+}
+
+/// Whether an unread raster's GeoTIFF names a local engineering system, by its header alone.
+fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
+    use rustgis_data::raster::{Crs, geotiff::read_image_grid};
+    let named = |grid: rustgis_data::Result<rustgis_data::raster::ImageGrid>| grid.is_ok_and(|g| g.crs() == Crs::Engineering);
+    if let Some(bytes) = &r.embedded {
+        return r.file_name.as_deref().is_some_and(rustgis_data::raster::is_tiff_name)
+            && named(read_image_grid(std::io::Cursor::new(&bytes[..])));
+    }
+    r.path
+        .as_deref()
+        .filter(|p| rustgis_data::raster::is_tiff_name(p) && rustgis_map::paths::is_local(p))
+        .and_then(|p| std::fs::File::open(p).ok())
+        .is_some_and(|f| named(read_image_grid(std::io::BufReader::new(f))))
 }
 
 /// Why raster `r` named `name`, as read, can't be shown on a map that is (`drawing`) or isn't a

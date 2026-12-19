@@ -333,9 +333,10 @@ fn an_engineering_cog_is_read_whole_whether_or_not_it_could_be_read_in_place() {
 }
 
 /// A raster drawing whose system is known only once its file is read (#1971) never lands on a map
-/// of the other kind: from a layer file, an empty map becomes the drawing's and a map holding layers
-/// with a place on the globe refuses it; repairing a placed raster to a drawing is refused; and a
-/// project whose file now reads as a drawing opens with the layer unshown, saying why.
+/// of the other kind: from a layer file, by its GeoTIFF's header, an empty map becomes the
+/// drawing's, a drawing's map takes it and a map holding layers with a place on the globe leaves
+/// it to a new map; repairing a placed raster to a drawing is refused; and a project whose file now
+/// reads as a drawing opens with the layer unshown, saying why, whether it waits for the read or not.
 #[test]
 fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     let drawing = TiffFile::new("again-drawing", System::LocalMetres);
@@ -350,10 +351,16 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     s.run("layer.addLayerFile", &json!({"path": lyr})).unwrap();
     assert_eq!(s.map().projection, rustgis_map::Projection::Engineering);
     assert_eq!(shown(&s).crs, Crs::Engineering);
+    // Again, on the drawing's map it now is: it joins the drawing there.
+    let maps = s.project.maps.len();
+    s.run("layer.addLayerFile", &json!({"path": lyr})).unwrap();
+    assert_eq!((s.project.maps.len(), s.map().layers.len()), (maps, 2));
     let mut s = Session::new(Project::default());
     s.run("project.sample", &json!({})).unwrap();
-    let e = s.run("layer.addLayerFile", &json!({"path": lyr})).unwrap_err();
-    assert!(e.contains("New Map"), "{e}");
+    let maps = s.project.maps.len();
+    s.run("layer.addLayerFile", &json!({"path": lyr})).unwrap();
+    assert_eq!((s.project.maps.len(), s.map().projection.clone()), (maps + 1, rustgis_map::Projection::Engineering));
+    assert_eq!(shown(&s).crs, Crs::Engineering);
     // A placed raster: repaired to the drawing, refused, the layer as it was.
     let file = dir.join("again.tif");
     std::fs::copy(&placed.0, &file).unwrap();
@@ -367,11 +374,26 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     let rgis = dir.join("again.rgis");
     s.run("project.save", &json!({"path": rgis})).unwrap();
     std::fs::copy(&drawing.0, &file).unwrap();
-    let mut s = Session::new(Project::default());
-    s.run("project.open", &json!({"path": rgis})).unwrap();
-    assert_ne!(s.map().projection, rustgis_map::Projection::Engineering);
-    let rl = s.map().layer_by_name(&name).unwrap().raster.as_ref().unwrap();
-    assert!(rl.data.is_none() && rl.error.as_deref().is_some_and(|e| e.contains("local engineering drawing")), "{:?}", rl.error);
+    // Waited for, as the command line opens it, or read as the desktop's window draws.
+    for window in [false, true] {
+        let mut s = Session::new(Project::default());
+        s.in_place_wait = !window;
+        s.run("project.open", &json!({"path": rgis})).unwrap();
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(30);
+        while s.map().layer_by_name(&name).unwrap().raster.as_ref().unwrap().is_reading() {
+            assert!(web_time::Instant::now() < deadline, "the raster never landed");
+            s.notice_landed_rasters();
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: a frame of the window, 10 ms on
+        }
+        s.notice_landed_rasters();
+        assert_ne!(s.map().projection, rustgis_map::Projection::Engineering);
+        let rl = s.map().layer_by_name(&name).unwrap().raster.as_ref().unwrap();
+        let refused = |e: &str| e.contains("local engineering drawing") && e.contains("map of its own");
+        assert!(rl.data.is_none() && rl.error.as_deref().is_some_and(refused), "window: {window}: {:?}", rl.error);
+        let said =
+            s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer) && refused(&n.text)).count();
+        assert_eq!(said, 1, "window: {window}: {:?}", s.notices);
+    }
 }
 
 /// A `"crs"` given for a TIFF with no GeoTIFF tags has nothing to place: it opens as a scan, and a

@@ -3925,10 +3925,23 @@ impl Session {
         let mut still_draws = false;
         // What the reads of a project's open observed as they landed, for its log entry.
         let mut landed_inputs = Vec::new();
+        // Rasters whose file is read as the other kind than their map's (#1971).
+        let mut misplaced = Vec::new();
         for m in &mut self.project.maps {
+            let drawing = m.projection == rustgis_map::Projection::Engineering;
             for l in &mut m.layers {
                 let Some(rl) = &mut l.raster else { continue };
                 rl.poll_preview_hold();
+                // A file read again, however it landed (a project opened, a map imported, a read in
+                // the background, a reload), that is a local engineering drawing on a map with a
+                // place on the globe, or the other way round, isn't shown there: said, and left out
+                // of the map until it is added to one of its own. The project keeps it as saved.
+                if let Some(why) = cmd::navigate::raster_kind_refused(drawing, &l.name, rl) {
+                    rl.error = Some(why.clone());
+                    rl.data = None;
+                    misplaced.push(why);
+                    continue;
+                }
                 if let Some((read_id, landed)) = rl.take_landed_inputs()
                     && let Some(path) = rl.path.clone()
                 {
@@ -3959,6 +3972,9 @@ impl Session {
                     held.push((l.name.clone(), what));
                 }
             }
+        }
+        for why in misplaced {
+            self.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedUnreadableLayer, why));
         }
         // A cloud-optimised GeoTIFF drawn as a tile layer (a dated series, a data cube's file,
         // AlphaEarth) whose header wasn't in as it was added (the browser, a project opened):
