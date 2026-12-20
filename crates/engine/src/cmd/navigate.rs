@@ -1786,6 +1786,8 @@ fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
         r.path
             .as_deref()
             .filter(|p| rustgis_data::raster::is_tiff_name(p) && rustgis_map::paths::is_local(p))
+            // A regular file only: opening a FIFO waits for a writer.
+            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
             .and_then(|p| std::fs::File::open(p).ok())
             .is_some_and(|f| names_engineering(std::io::BufReader::new(f)))
     }

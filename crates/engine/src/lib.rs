@@ -3932,6 +3932,12 @@ impl Session {
             for l in &mut m.layers {
                 let Some(rl) = &mut l.raster else { continue };
                 rl.poll_preview_hold();
+                // A read of the project's open that landed goes in its log, its pixels kept or not.
+                if let Some((read_id, landed)) = rl.take_landed_inputs()
+                    && let Some(path) = rl.path.clone()
+                {
+                    landed_inputs.push(project_log::LandedOpenInput::new(self.opened, read_id, path, landed));
+                }
                 // A file read again, however it landed (a project opened, a map imported, a read in
                 // the background, a reload), that is a local engineering drawing on a map with a
                 // place on the globe, or the other way round, isn't shown there: said, and left out
@@ -3944,11 +3950,6 @@ impl Session {
                     rl.data = None;
                     misplaced.push((l.name.clone(), why));
                     continue;
-                }
-                if let Some((read_id, landed)) = rl.take_landed_inputs()
-                    && let Some(path) = rl.path.clone()
-                {
-                    landed_inputs.push(project_log::LandedOpenInput::new(self.opened, read_id, path, landed));
                 }
                 if let Some(e) = rl.error_unsaid() {
                     whole_failed |= !rl.reads_in_place();
