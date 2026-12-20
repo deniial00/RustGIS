@@ -361,6 +361,18 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     s.run("layer.addLayerFile", &json!({"path": lyr})).unwrap();
     assert_eq!((s.project.maps.len(), s.map().projection.clone()), (maps + 1, rustgis_map::Projection::Engineering));
     assert_eq!(shown(&s).crs, Crs::Engineering);
+    // Opened as a scan, it is read unplaced, whatever its keys say: its layer file stays on the
+    // map it is added to.
+    let mut s = Session::new(Project::default());
+    s.run("project.sample", &json!({})).unwrap();
+    s.run("layer.addData", &json!({"path": drawing.0, "as": "scan"})).unwrap();
+    let scan = dir.join("scan.rgislyr");
+    let name = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap().name.clone();
+    s.run("layer.save", &json!({"layer": name, "path": scan})).unwrap();
+    let maps = s.project.maps.len();
+    s.run("layer.addLayerFile", &json!({"path": scan})).unwrap();
+    assert_eq!(s.project.maps.len(), maps);
+    assert_ne!(s.map().projection, rustgis_map::Projection::Engineering);
     // A placed raster: repaired to the drawing, refused, the layer as it was.
     let file = dir.join("again.tif");
     std::fs::copy(&placed.0, &file).unwrap();
@@ -390,9 +402,15 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
         let rl = s.map().layer_by_name(&name).unwrap().raster.as_ref().unwrap();
         let refused = |e: &str| e.contains("local engineering drawing") && e.contains("map of its own");
         assert!(rl.data.is_none() && rl.error.as_deref().is_some_and(refused), "window: {window}: {:?}", rl.error);
-        let said =
-            s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer) && refused(&n.text)).count();
-        assert_eq!(said, 1, "window: {window}: {:?}", s.notices);
+        // Said once, with its code, the frames after it saying nothing more.
+        s.notice_landed_rasters();
+        let said: Vec<_> = s.notices.iter().filter(|n| refused(&n.text)).collect();
+        assert!(
+            said.len() == 1 && said[0].loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer),
+            "window: {window}: {said:?}"
+        );
+        // Unshown, it is placed nowhere: the map's own commands still run.
+        s.run("map.viewMode", &json!({"mode": "global"})).unwrap();
     }
 }
 

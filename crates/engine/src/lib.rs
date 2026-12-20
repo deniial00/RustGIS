@@ -3938,6 +3938,8 @@ impl Session {
                 // of the map until it is added to one of its own. The project keeps it as saved.
                 if let Some(why) = cmd::navigate::raster_kind_refused(drawing, &l.name, rl) {
                     rl.error = Some(why.clone());
+                    // Said here, with its code, not again as a read that failed.
+                    let _ = rl.error_unsaid();
                     rl.data = None;
                     misplaced.push(why);
                     continue;

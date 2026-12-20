@@ -1763,8 +1763,12 @@ pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data
     use rustgis_data::raster::Crs;
     match &r.data {
         Some(d) => d.georeferenced.then_some(d.crs),
+        // One that couldn't be read, or isn't shown as its file is the other kind than its map's
+        // (`Session::notice_landed_pixels`), is placed nowhere.
+        None if r.error.is_some() => None,
         None if r.crs.as_deref().is_some_and(Crs::names_engineering) => Some(Crs::Engineering),
-        None if r.crs.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
+        // A scan is read unplaced, whatever its keys say.
+        None if r.crs.is_none() && r.placement.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
         None => Some(Crs::LonLat),
     }
 }
