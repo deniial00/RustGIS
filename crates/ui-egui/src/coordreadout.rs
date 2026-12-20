@@ -305,6 +305,7 @@ mod tests {
             assert_eq!(on_map(chosen, &map), CoordReadout::Map, "{chosen:?}");
         }
         let system = MapSystem::of(&map).unwrap();
+        assert_eq!(system.name(), "Engineering (local metres)");
         assert_eq!(Projection::from_code(system.name()), Ok(Projection::Engineering));
         let at = rustgis_engine::geom::merc_to_lonlat(Coord::new(250.0, -40.0));
         let text = CoordReadout::Map.format(at, true, Some(&system)).unwrap();

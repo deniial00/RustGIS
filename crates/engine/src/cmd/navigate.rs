@@ -702,11 +702,7 @@ pub(crate) fn read_system_position(map: &Map, text: &str) -> Option<Result<Coord
     if !system.chars().next().is_some_and(char::is_alphabetic) || system.contains('[') {
         return None;
     }
-    // On a local engineering drawing's map, its system (as the readout's copy names it) is the
-    // map's own metres (#1971); elsewhere it names no place.
-    let own = system.eq_ignore_ascii_case("map")
-        || (map.projection == Projection::Engineering && Projection::from_code(system) == Ok(Projection::Engineering));
-    let (found, semi_major) = if own {
+    let (found, semi_major) = if system.eq_ignore_ascii_case("map") {
         match system_of(map, "map") {
             Ok(s) => (s, None),
             Err(e) => return Some(Err(e)),
