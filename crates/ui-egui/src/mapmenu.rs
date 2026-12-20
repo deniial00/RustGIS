@@ -137,6 +137,7 @@ fn run(app: &mut RustGisApp, id: &str, params: serde_json::Value) {
 
 /// The menu for the place `c` that was right-clicked.
 pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
+    let raw = c;
     let c = place(c);
     ui.set_min_width(240.0);
     crate::shapeconvert::menu(app, ui);
@@ -146,7 +147,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     let engineering = app.session.map().projection == rustgis_engine::map::Projection::Engineering;
     let earth = app.session.map().body().is_earth();
     let system = format.system(app.session.map(), app.session.active_layer);
-    let (coords, fell_back) = coordinate_row(c, format, earth, system.as_ref());
+    let (coords, fell_back) = coordinate_row(if engineering { raw } else { c }, format, earth, system.as_ref());
     let hover = if fell_back && format == CoordReadout::Map {
         tl!("Copy coordinates to the clipboard. The map's coordinate system doesn't reach here, so latitude and longitude are copied")
             .to_string()
@@ -177,7 +178,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
     }
     ui.label(egui::RichText::new(tl!("Quick actions")).small().weak());
     if menu_row(ui, "copy", tl!("Copy As GeoJSON"), "", true).clicked() {
-        ui.ctx().copy_text(if engineering { engineering_point_geojson(c) } else { point_geojson(c) });
+        ui.ctx().copy_text(if engineering { engineering_point_geojson(raw) } else { point_geojson(c) });
         ui.close();
     }
     if menu_row(ui, "goto_xy", tl!("Center Map Here"), "", true).clicked() {
