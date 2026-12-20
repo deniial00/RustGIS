@@ -139,10 +139,10 @@ impl CoordReadout {
 }
 
 /// The format the pointer's place is read in on `map`: `chosen`, except on a local engineering
-/// drawing's map (#1971), where degrees, UTM and MGRS name no place: its own metres there.
+/// drawing's map (#1971), where degrees, UTM and MGRS name no place, and every layer is in the
+/// map's own metres: those metres there.
 pub fn on_map(chosen: CoordReadout, map: &rustgis_engine::map::Map) -> CoordReadout {
-    let engineering = map.projection == rustgis_engine::map::Projection::Engineering;
-    if engineering && !matches!(chosen, CoordReadout::Map | CoordReadout::Layer) { CoordReadout::Map } else { chosen }
+    if map.projection == rustgis_engine::map::Projection::Engineering { CoordReadout::Map } else { chosen }
 }
 
 /// The name [`MapSystem::name`] gives a projection.
@@ -302,8 +302,7 @@ mod tests {
         let mut map = Map::new("Section");
         map.set_projection(Projection::Engineering);
         for chosen in CoordReadout::ALL {
-            let shown = on_map(chosen, &map);
-            assert!(matches!(shown, CoordReadout::Map | CoordReadout::Layer), "{chosen:?}");
+            assert_eq!(on_map(chosen, &map), CoordReadout::Map, "{chosen:?}");
         }
         let system = MapSystem::of(&map).unwrap();
         assert_eq!(Projection::from_code(system.name()), Ok(Projection::Engineering));

@@ -316,6 +316,21 @@ fn an_editable_table_now_read_as_a_drawing_is_not_reloaded_onto_its_map() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A place the readout copies on a drawing's map, in its metres and named by its system, is read
+/// back there as the map's own metres (#1971); on a map with a place on the globe, refused.
+#[test]
+fn a_copied_engineering_position_reads_back_on_the_drawings_map() {
+    let text = "130.9 mE  -10.7 mN  Engineering (local metres)";
+    let mut map = rustgis_map::Map::new("Section");
+    map.set_projection(Projection::Engineering);
+    let c = crate::cmd::navigate::read_system_position(&map, text).unwrap().unwrap();
+    let m = rustgis_geom::lonlat_to_merc_unclamped(c);
+    assert!((m.x - 130.9).abs() < 1e-6 && (m.y + 10.7).abs() < 1e-6, "{m:?}");
+    let globe = rustgis_map::Map::new("World");
+    let e = crate::cmd::navigate::read_system_position(&globe, text).unwrap().unwrap_err();
+    assert!(e.contains("no place on the globe"), "{e}");
+}
+
 /// Commands that take a place as longitude/latitude on the globe are refused on a drawing's map:
 /// Mensuration and Buffer Point.
 #[test]

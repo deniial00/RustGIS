@@ -673,7 +673,11 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     // Dimmed, not disabled: in its frame, disabled text would look like a button that is off.
     let color = if live { t.text } else { t.text_dim };
     let resp = ui.add(egui::Button::new(egui::RichText::new(text).monospace().size(11.5).color(color)).small());
-    if resp.on_hover_text(format.hover()).clicked() {
+    // A drawing's map reads in its metres whatever format is chosen: a click there would step
+    // through formats it doesn't show.
+    if app.session.map().projection == rustgis_engine::map::Projection::Engineering {
+        let _ = resp.on_hover_text(tl!("A local engineering drawing's map reads in its own metres"));
+    } else if resp.on_hover_text(format.hover()).clicked() {
         let _ = app.run("ui.coordinateFormat", Value::Null);
     }
     let projection = match &app.session.map().projection {
