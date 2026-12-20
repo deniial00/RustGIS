@@ -426,6 +426,35 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     let dropped: Vec<_> = s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)).collect();
     assert_eq!(dropped.len(), 1, "{dropped:?}");
     assert!(dropped[0].text.starts_with("2 raster layers aren't shown"), "{dropped:?}");
+    // An ordinary read error of a georeferenced raster still refuses switching its map to
+    // Engineering, unlike a kind-refused raster.
+    let file3 = dir.join("missing.tif");
+    std::fs::copy(&placed.0, &file3).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": file3})).unwrap();
+    let rgis3 = dir.join("missing.rgis");
+    s.run("project.save", &json!({"path": rgis3})).unwrap();
+    std::fs::remove_file(&file3).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("project.open", &json!({"path": rgis3})).unwrap();
+    let rl = s.map().layers.last().unwrap().raster.as_ref().unwrap();
+    assert!(rl.data.is_none() && rl.error.is_some() && !rl.kind_refused);
+    assert!(crate::cmd::navigate::projection_refused(s.map(), &rustgis_map::Projection::Engineering).is_some());
+    // A metre `LOCAL_CS` coverage requested in Web Mercator keeps that CRS across reload.
+    let mut s = Session::new(Project::default());
+    crate::cmd::raster::add_coverage_bytes(
+        &mut s,
+        &json!({"name": "cov"}),
+        "cov.tif".into(),
+        tiff(System::LocalMetres),
+        Some(Crs::WebMercator),
+    )
+    .unwrap();
+    let layer = s.project.maps[0].layers.last_mut().unwrap().raster.as_mut().unwrap();
+    assert_eq!(layer.data.as_ref().unwrap().crs, Crs::WebMercator);
+    assert_eq!(layer.crs.as_deref(), Some("EPSG:3857"));
+    layer.reload().unwrap();
+    assert_eq!(layer.data.as_ref().unwrap().crs, Crs::WebMercator);
 }
 
 /// A `"crs"` given for a TIFF with no GeoTIFF tags has nothing to place: it opens as a scan, and a

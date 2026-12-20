@@ -1763,9 +1763,10 @@ pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data
     use rustgis_data::raster::Crs;
     match &r.data {
         Some(d) => d.georeferenced.then_some(d.crs),
-        // One that couldn't be read, or isn't shown as its file is the other kind than its map's
-        // (`Session::notice_landed_pixels`), is placed nowhere.
-        None if r.error.is_some() => None,
+        // One that isn't shown as its file is the other kind than its map's
+        // (`Session::notice_landed_rasters`), is placed nowhere; an ordinary read error keeps the
+        // layer's kind so a drawing isn't added to a map whose georeferenced raster failed to read.
+        None if r.kind_refused => None,
         None if r.crs.as_deref().is_some_and(Crs::names_engineering) => Some(Crs::Engineering),
         // A scan is read unplaced, whatever its keys say.
         None if r.crs.is_none() && r.placement.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
@@ -1775,11 +1776,10 @@ pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data
 
 /// Whether an unread raster's GeoTIFF names a local engineering system, by its header alone.
 fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
-    use rustgis_data::raster::{Crs, geotiff::read_image_grid};
-    let named = |grid: rustgis_data::Result<rustgis_data::raster::ImageGrid>| grid.is_ok_and(|g| g.crs() == Crs::Engineering);
+    use rustgis_data::raster::geotiff::names_engineering;
     if let Some(bytes) = &r.embedded {
         return r.file_name.as_deref().is_some_and(rustgis_data::raster::is_tiff_name)
-            && named(read_image_grid(std::io::Cursor::new(&bytes[..])));
+            && names_engineering(std::io::Cursor::new(&bytes[..]));
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1787,7 +1787,7 @@ fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
             .as_deref()
             .filter(|p| rustgis_data::raster::is_tiff_name(p) && rustgis_map::paths::is_local(p))
             .and_then(|p| std::fs::File::open(p).ok())
-            .is_some_and(|f| named(read_image_grid(std::io::BufReader::new(f))))
+            .is_some_and(|f| names_engineering(std::io::BufReader::new(f)))
     }
     #[cfg(target_arch = "wasm32")]
     {

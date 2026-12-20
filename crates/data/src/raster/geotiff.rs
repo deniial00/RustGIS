@@ -122,6 +122,17 @@ pub fn read_image_grid_given<R: Read + Seek>(input: R, given: Option<Crs>) -> Re
     read_image_grid_with_pam(input, None, given)
 }
 
+/// Whether a GeoTIFF's own header tags describe a local engineering drawing (#1971), using the
+/// same key rules as a whole read.
+pub fn names_engineering<R: Read + Seek>(input: R) -> bool {
+    let mut limits = Limits::default();
+    limits.ifd_value_size = 1 << 20;
+    let Ok(mut dec) = Decoder::new(input) else { return false };
+    dec = dec.with_limits(limits);
+    let keys = read_geo_keys(&mut dec);
+    geo_tags_with_keys(&mut dec, &keys, None).is_ok_and(|geo| geo.referenced && geo.engineering())
+}
+
 pub(super) fn read_image_grid_with_pam<R: Read + Seek>(input: R, pam: Option<&super::pam::Pam>, given: Option<Crs>) -> Result<ImageGrid> {
     crate::progress::check()?;
     let result = (|| {
@@ -4181,6 +4192,23 @@ mod tests {
         // A `LOCAL_CS` in feet is refused even when its numbers fit in degrees, never assumed LonLat.
         let small_feet = read_4500(&local_tiff_at(Some(Some(9002)), (0.0, 2.0), 1.0), None).unwrap_err().to_string();
         assert!(small_feet.contains("in a unit other than metres"), "{small_feet}");
+        // `names_engineering` matches the whole read even when GTRasterTypeGeoKey is user-defined.
+        let mut user_raster_type = std::io::Cursor::new(Vec::new());
+        {
+            use tiff::encoder::{TiffEncoder, colortype};
+            let mut enc = TiffEncoder::new(&mut user_raster_type).unwrap_or_else(|e| panic!("{e}"));
+            let mut img = enc.new_image::<colortype::Gray8>(2, 2).unwrap_or_else(|e| panic!("{e}"));
+            img.encoder().write_tag(Tag::ModelPixelScaleTag, &[1.0, 1.0, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
+            img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, 100.0, 200.0, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
+            let keys: [u16; 16] = [1, 1, 0, 3, 1025, 0, 1, 32767, 1026, 34737, 8, 0, 3076, 0, 1, 9001];
+            img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &keys[..]).unwrap_or_else(|e| panic!("{e}"));
+            img.encoder().write_tag(Tag::GeoAsciiParamsTag, "Drawing|").unwrap_or_else(|e| panic!("{e}"));
+            img.write_data(&[1u8, 2, 3, 4]).unwrap_or_else(|e| panic!("{e}"));
+        }
+        let user_bytes = user_raster_type.into_inner();
+        assert_eq!(read_4500(&user_bytes, None).unwrap().crs, Crs::Engineering);
+        assert!(names_engineering(std::io::Cursor::new(&user_bytes)));
+        assert!(!names_engineering(std::io::Cursor::new(local_tiff(Some(Some(9002))))));
         // An .aux.xml sidecar naming the same system says nothing; another overrides it, said.
         for (srs, crs, said) in [("ENGINEERING", Crs::Engineering, false), ("EPSG:2056", Crs::from_epsg(2056).unwrap(), true)] {
             let pam = super::super::pam::parse(&format!("<PAMDataset><SRS>{srs}</SRS></PAMDataset>"));

@@ -1600,9 +1600,7 @@ impl MapInputs<'_> {
         let placed = |ds: &Dataset| has_geometry(ds) && ds.coord_crs() != Crs::Engineering;
         // A raster file is told by the system its header names: one that doesn't read as a local
         // engineering drawing's (a GeoTIFF names one as a `LOCAL_CS`) has a place, or none said.
-        let drawn = |bytes: &[u8]| {
-            rustgis_data::raster::geotiff::read_image_grid(std::io::Cursor::new(bytes)).is_ok_and(|g| g.crs() == Crs::Engineering)
-        };
+        let drawn = |bytes: &[u8]| rustgis_data::raster::geotiff::names_engineering(std::io::Cursor::new(bytes));
         let made = match &result.output {
             Output::Layer(ds) | Output::Update { dataset: ds, .. } => placed(ds).then_some(ds.name.as_str()),
             Output::Layers(outputs) => outputs.iter().find_map(|o| match o {
