@@ -440,6 +440,19 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
     let rl = s.map().layers.last().unwrap().raster.as_ref().unwrap();
     assert!(rl.data.is_none() && rl.error.is_some() && !rl.kind_refused);
     assert!(crate::cmd::navigate::projection_refused(s.map(), &rustgis_map::Projection::Engineering).is_some());
+    // A missing scan (placement set) stays unplaced and does not refuse Engineering.
+    let scan_file = dir.join("missing-scan.tif");
+    std::fs::copy(&placed.0, &scan_file).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": scan_file, "as": "scan"})).unwrap();
+    let rgis_scan = dir.join("missing-scan.rgis");
+    s.run("project.save", &json!({"path": rgis_scan})).unwrap();
+    std::fs::remove_file(&scan_file).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("project.open", &json!({"path": rgis_scan})).unwrap();
+    let rl = s.map().layers.last().unwrap().raster.as_ref().unwrap();
+    assert!(rl.data.is_none() && rl.error.is_some() && rl.placement.is_some());
+    assert!(crate::cmd::navigate::projection_refused(s.map(), &rustgis_map::Projection::Engineering).is_none());
     // A metre `LOCAL_CS` coverage requested in Web Mercator keeps that CRS across reload.
     let mut s = Session::new(Project::default());
     crate::cmd::raster::add_coverage_bytes(

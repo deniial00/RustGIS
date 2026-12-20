@@ -1764,12 +1764,12 @@ pub(crate) fn raster_system(r: &rustgis_map::RasterLayer) -> Option<rustgis_data
     match &r.data {
         Some(d) => d.georeferenced.then_some(d.crs),
         // One that isn't shown as its file is the other kind than its map's
-        // (`Session::notice_landed_rasters`), is placed nowhere; an ordinary read error keeps the
-        // layer's kind so a drawing isn't added to a map whose georeferenced raster failed to read.
-        None if r.kind_refused => None,
+        // (`Session::notice_landed_rasters`), or a scan (`placement`, read unplaced whatever its
+        // keys say), is placed nowhere; an ordinary read error keeps the layer's kind so a drawing
+        // isn't added to a map whose georeferenced raster failed to read.
+        None if r.kind_refused || r.placement.is_some() => None,
         None if r.crs.as_deref().is_some_and(Crs::names_engineering) => Some(Crs::Engineering),
-        // A scan is read unplaced, whatever its keys say.
-        None if r.crs.is_none() && r.placement.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
+        None if r.crs.is_none() && !r.in_place && tiff_names_engineering(r) => Some(Crs::Engineering),
         None => Some(Crs::LonLat),
     }
 }
