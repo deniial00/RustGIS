@@ -129,11 +129,13 @@ fn place(c: Coord) -> Coord {
 }
 
 /// The place Center Map Here and Zoom In Here move to: the wrapped place on Earth maps, or the
-/// unwrapped click on a local engineering drawing's map when within `map.goToXY`'s ±180°/±90° range.
+/// unwrapped click on a local engineering drawing's map when within `map.goToXY` and
+/// `Camera::clamp`'s ±180° / ±`MAX_LAT` (±20,037,508 m) range.
 fn nav_target(raw: Coord, wrapped: Coord, engineering: bool) -> Option<Coord> {
+    let max_lat = rustgis_engine::geom::MAX_LAT;
     if !engineering {
         Some(wrapped)
-    } else if (-180.0..=180.0).contains(&raw.x) && (-90.0..=90.0).contains(&raw.y) {
+    } else if (-180.0..=180.0).contains(&raw.x) && (-max_lat..=max_lat).contains(&raw.y) {
         Some(raw)
     } else {
         None
@@ -317,10 +319,13 @@ mod tests {
         let before = app.session.notices.len();
         run(&mut app, "map.goToXY", json!({"lon": 500.0, "lat": 0.0}));
         assert!(app.session.notices.get(before..).is_some_and(|n| n.iter().any(|n| n.error)), "the error is shown");
-        // Engineering maps keep the raw click inside ±180°/±90° and disable navigation past it.
-        let past = Coord::new(190.0, 10.0);
-        assert_eq!(nav_target(past, place(past), false), Some(place(past)));
-        assert_eq!(nav_target(past, place(past), true), None);
+        // Engineering maps keep the raw click inside ±180°/±MAX_LAT and disable navigation past it.
+        let past_lon = Coord::new(190.0, 10.0);
+        assert_eq!(nav_target(past_lon, place(past_lon), false), Some(place(past_lon)));
+        assert_eq!(nav_target(past_lon, place(past_lon), true), None);
+        let past_lat = Coord::new(10.0, 87.0);
+        assert_eq!(nav_target(past_lat, place(past_lat), false), Some(place(past_lat)));
+        assert_eq!(nav_target(past_lat, place(past_lat), true), None);
         let inside = Coord::new(10.0, -5.0);
         assert_eq!(nav_target(inside, place(inside), true), Some(inside));
     }
