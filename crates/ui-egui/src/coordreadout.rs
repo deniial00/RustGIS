@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(Projection::from_code(system.name()), Ok(Projection::Engineering));
         let at = rustgis_engine::geom::merc_to_lonlat(Coord::new(250.0, -40.0));
         let text = CoordReadout::Map.format(at, true, Some(&system)).unwrap();
-        assert!(text.contains("250") && text.contains("-40"), "{text}");
+        assert_eq!(text, "250 mE  -40 mN");
 
         // Past Web Mercator's ±20,037,508 m world edge: engineering keeps its local metres,
         // both via MapSystem::of and MapSystem::of_layer, while Web Mercator still wraps/clamps.
@@ -336,7 +336,7 @@ mod tests {
         let merc_map = Map::new("World");
         let merc_system = MapSystem::of(&merc_map).unwrap();
         let merc_text = CoordReadout::Map.format(far, true, Some(&merc_system)).unwrap();
-        assert!(merc_text.starts_with('-') && !merc_text.contains("25000000"), "{merc_text}");
+        assert_eq!(merc_text, "-15075017 mE  20037508 mN");
     }
 
     #[test]

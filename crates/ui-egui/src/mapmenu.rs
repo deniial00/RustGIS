@@ -128,6 +128,18 @@ fn place(c: Coord) -> Coord {
     Coord::new(wrap_lon(c.x), c.y)
 }
 
+/// The place Center Map Here and Zoom In Here move to: the wrapped place on Earth maps, or the
+/// unwrapped click on a local engineering drawing's map when within `map.goToXY`'s ±180°/±90° range.
+fn nav_target(raw: Coord, wrapped: Coord, engineering: bool) -> Option<Coord> {
+    if !engineering {
+        Some(wrapped)
+    } else if (-180.0..=180.0).contains(&raw.x) && (-90.0..=90.0).contains(&raw.y) {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
 /// Runs a menu action; a failure shows in the status bar (the menu closes either way).
 fn run(app: &mut RustGisApp, id: &str, params: serde_json::Value) {
     if let Err(e) = app.run(id, params) {
@@ -181,13 +193,19 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, c: Coord) {
         ui.ctx().copy_text(if engineering { engineering_point_geojson(raw) } else { point_geojson(c) });
         ui.close();
     }
-    if menu_row(ui, "goto_xy", tl!("Center Map Here"), "", true).clicked() {
-        run(app, "map.goToXY", json!({"lon": c.x, "lat": c.y}));
+    let target = nav_target(raw, c, engineering);
+    let beyond = tl!("This point is outside the coordinate range Center Map Here and Zoom In Here reach");
+    if menu_row(ui, "goto_xy", tl!("Center Map Here"), "", target.is_some()).on_disabled_hover_text(beyond).clicked()
+        && let Some(t) = target
+    {
+        run(app, "map.goToXY", json!({"lon": t.x, "lat": t.y}));
         ui.close();
     }
-    if menu_row(ui, "zoom_in", tl!("Zoom In Here"), "", true).clicked() {
+    if menu_row(ui, "zoom_in", tl!("Zoom In Here"), "", target.is_some()).on_disabled_hover_text(beyond).clicked()
+        && let Some(t) = target
+    {
         let scale = app.session.map().scale() / 2.0;
-        run(app, "map.goToXY", json!({"lon": c.x, "lat": c.y, "scale": scale}));
+        run(app, "map.goToXY", json!({"lon": t.x, "lat": t.y, "scale": scale}));
         ui.close();
     }
     if engineering {
@@ -299,6 +317,12 @@ mod tests {
         let before = app.session.notices.len();
         run(&mut app, "map.goToXY", json!({"lon": 500.0, "lat": 0.0}));
         assert!(app.session.notices.get(before..).is_some_and(|n| n.iter().any(|n| n.error)), "the error is shown");
+        // Engineering maps keep the raw click inside ±180°/±90° and disable navigation past it.
+        let past = Coord::new(190.0, 10.0);
+        assert_eq!(nav_target(past, place(past), false), Some(place(past)));
+        assert_eq!(nav_target(past, place(past), true), None);
+        let inside = Coord::new(10.0, -5.0);
+        assert_eq!(nav_target(inside, place(inside), true), Some(inside));
     }
 
     #[test]
