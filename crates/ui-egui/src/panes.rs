@@ -2047,6 +2047,21 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
             }
         })
         .on_hover_text(tl!("How the layer's colours combine with the tile layers and basemap beneath."));
+        // Shown only inside a polygon layer's shapes (#2530), as a layer's Masking menu offers.
+        crate::widgets::submenu(ui, tl!("Masking"), |ui| {
+            if ui.radio(tile.mask.is_none(), tl!("No mask")).clicked() {
+                action = Some(("map.setTiles", json!({"index": i, "mask": null})));
+                ui.close();
+            }
+            let polygons = app.session.map().layers.iter().filter(|l| l.geometry_type() == GeometryType::Polygon);
+            for name in polygons.map(|l| l.name.clone()).collect::<Vec<_>>() {
+                let on = tile.mask.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(&name));
+                if ui.radio(on, crate::i18n::shaped(&name)).clicked() {
+                    action = Some(("map.setTiles", json!({"index": i, "mask": name})));
+                    ui.close();
+                }
+            }
+        });
         // Picture tiles drawn larger or smaller than their own pixels: blended, or each a block (#2804).
         // Only for pictures: not vector tiles, a style, or an archive holding vector tiles or not
         // read yet.
@@ -3361,6 +3376,11 @@ pub struct GpForm {
     pub web_load: Option<crate::Slot<Result<String, String>>>,
     /// A tool running in the browser's GeoLibre runner: its run id, and where the result lands.
     pub web_run: Option<(u64, &'static str, crate::Slot<rustgis_engine::cmd::gp::ExternalOutput>)>,
+    /// A GeoLibre run a plugin command left to the app (the browser's, #3890), running in the
+    /// browser's runner: what is kept of it, where its answer lands, and whether it was cancelled
+    /// (its answer is then dropped; it holds the runner until it comes).
+    pub left_run:
+        Option<(rustgis_engine::cmd::plugins::geolibre_runs::Running, crate::Slot<rustgis_engine::cmd::gp::ExternalOutput>, bool)>,
     /// A plugin tool running on a thread of its own, so the window stays responsive.
     pub plugin_run: Option<PluginJob>,
     /// A built-in tool running on a thread of its own, likewise (the browser runs them at once).
@@ -3437,6 +3457,29 @@ fn start_tool_run(app: &mut RustGisApp, tool: &'static str, params: &Value, ctx:
             }
         }
         Err(e) => app.gp.last = Some((false, vec![e])),
+    }
+}
+
+/// Runs a built-in tool from outside the Geoprocessing pane (a Needs attention row's Check again),
+/// as the pane's Run does: on a thread of its own, with progress and Cancel in the pane, on the
+/// desktop. While another tool runs, its form opens with these values instead, to run from there.
+pub(crate) fn run_tool_now(app: &mut RustGisApp, tool: &'static str, params: Value, ctx: &egui::Context) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app.gp.tool_run.is_some() {
+            let _ = app.run("ui.gp.open", json!({"tool": tool, "values": params}));
+            return;
+        }
+        start_tool_run(app, tool, &params, ctx);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        let r = app.run("gp.run", json!({"tool": tool, "params": params}));
+        app.gp.last = Some(match r {
+            Ok(_) => (true, app.session.project.gp_history.last().map(|h| h.messages.clone()).unwrap_or_default()),
+            Err(e) => (false, vec![e]),
+        });
     }
 }
 
@@ -3578,7 +3621,29 @@ pub fn poll_geolibre(app: &mut RustGisApp, ctx: &egui::Context) {
         let r = rustgis_engine::cmd::gp::external_complete(&mut app.session, id, out).and_then(|_| app.finish_gp(id));
         finished(app, tool, r);
     }
-    if app.gp.web_load.is_some() || app.gp.web_run.is_some() {
+    // A GeoLibre run a plugin command left to the app (#3890): its answer handed back, after which
+    // the command runs again; then the next one started, one at a time and never beside the pane's.
+    if let Some((running, out, cancelled)) = app.gp.left_run.as_ref().and_then(|(r, slot, c)| take(slot).map(|o| (r.clone(), o, *c))) {
+        app.gp.left_run = None;
+        // A cancelled run's answer is dropped: its command was answered when it was cancelled.
+        if !cancelled {
+            // Landing mid-drag, as a Tools pane run does: the drag's preview is taken out first (#4604).
+            without_drag_previews(app, true, |app| app.session.geolibre_run_landed(&running, out));
+            app.map.invalidate();
+        }
+    }
+    if app.gp.left_run.is_none()
+        && app.gp.web_run.is_none()
+        && app.services.geolibre_run.is_some()
+        && let Some(left) = app.session.next_geolibre_run()
+        && let Some(start) = &app.services.geolibre_run
+    {
+        let (run, running) = left.start();
+        let slot = crate::Slot::default();
+        start(run, slot.clone());
+        app.gp.left_run = Some((running, slot, false));
+    }
+    if app.gp.web_load.is_some() || app.gp.web_run.is_some() || app.gp.left_run.is_some() {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
@@ -3896,7 +3961,7 @@ fn geolibre_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             geolibre_uninstall(app, ui, t);
         });
         if let Some(e) = &app.gp.uninstall_error {
-            ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+            ui.push_id("uninstall_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.size(11.0).color(t.red)));
         }
     }
     // The pinned release's page, as `gp::geolibre_status` gives it; none, no link (never the latest
@@ -3944,7 +4009,7 @@ fn geolibre_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 }
             }
             if let Some(error) = &app.gp.install_error {
-                ui.label(egui::RichText::new(error).size(11.0).color(t.red));
+                ui.push_id("install_error", |ui| crate::diagnosticlog::error_line(ui, error, |text| text.size(11.0).color(t.red)));
             }
         },
     );
@@ -4186,7 +4251,7 @@ fn geolibre_web_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 start_geolibre_load(app);
             }
             if let Some(error) = &app.gp.install_error {
-                ui.label(egui::RichText::new(error).size(11.0).color(t.red));
+                ui.push_id("install_error", |ui| crate::diagnosticlog::error_line(ui, error, |text| text.size(11.0).color(t.red)));
             }
         });
 }
@@ -4620,16 +4685,18 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                     });
                 });
                 if let Some(e) = &app.gp.uninstall_error {
-                    ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+                    ui.push_id("uninstall_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.size(11.0).color(t.red)));
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(e) = &app.gp.language_error {
-                    ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+                    ui.push_id("language_error", |ui| crate::diagnosticlog::error_line(ui, e, |text| text.size(11.0).color(t.red)));
                 } else if let Some(e) =
                     rustgis_engine::cmd::gp::geolibre_language_error(crate::i18n::current().code()).filter(|_| !crate::i18n::pseudo_on())
                 {
-                    let e = crate::i18n::fmt("The kept tool translations can't be read: {error}", &[("error", &e)]);
-                    ui.label(egui::RichText::new(e).size(11.0).color(t.red));
+                    let e = crate::diagnosticlog::lead_code(&e, |e| {
+                        crate::i18n::fmt_raw("The kept tool translations can't be read: {error}", &[("error", e)])
+                    });
+                    ui.push_id("language_error", |ui| crate::diagnosticlog::error_line(ui, &e, |text| text.size(11.0).color(t.red)));
                 }
                 geolibre_passed_over(app, ui, t, false);
                 #[cfg(not(target_arch = "wasm32"))]
@@ -5030,7 +5097,7 @@ fn geoprocessing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add_space(8.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         // One browser run at a time, and one background run.
-        let idle = app.gp.web_run.is_none() && app.gp.plugin_run.is_none();
+        let idle = app.gp.web_run.is_none() && app.gp.plugin_run.is_none() && app.gp.left_run.is_none();
         #[cfg(not(target_arch = "wasm32"))]
         let idle = idle && app.gp.tool_run.is_none() && app.gp.picking_save != Some(spec.id) && !waits_for_geolibre_install(app, spec);
         if crate::widgets::primary_button(ui, tl!("Run"), idle, vec2(96.0, 30.0)).clicked() {
@@ -5724,6 +5791,13 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add_space(6.0);
     if ui.button(tl!("Import QGIS Style…")).on_hover_text(tl!("Style this layer as a QGIS layer style file (.qml) does")).clicked() {
         let _ = app.run("ui.openItem", json!({"kind": "qgisStyle"}));
+    }
+    if !l.graphics
+        && l.raster.is_none()
+        && l.geometry_type() != GeometryType::None
+        && ui.button(tl!("Export QGIS Style…")).on_hover_text(tl!("Save this layer's look as a QGIS layer style file (.qml)")).clicked()
+    {
+        let _ = app.run("ui.saveItem", json!({"kind": "qgisStyle"}));
     }
 }
 

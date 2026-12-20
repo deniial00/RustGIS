@@ -962,7 +962,7 @@ fn download_layer_with(
     cache::check_still(&cache::current_still())?;
     // Ended by a fetch the wait ran out on: its features aren't used as if they were whole (#4169).
     if let Some(read) = timed_out {
-        return Err(crate::sources::message_with_address(url, &cut_by_wait(read)));
+        return Err(rustgis_data::error::ErrorCode::NetworkTimeout.message(crate::sources::message_with_address(url, &cut_by_wait(read))));
     }
     // A definite cut carries its loss code from `ogc`, so `--strict`, Python and MCP see it;
     // "may be incomplete" and plain diagnostics stay plain notices (#4599).
@@ -2295,10 +2295,18 @@ pub fn records_again(s: &Session, p: &Value, body: &[u8]) -> Option<(Value, Stri
 /// The error of a search refused with its area's coordinate system named (`first`) and failed
 /// again without (`second`): the first, with what the second says besides.
 pub fn refused_again(first: &str, second: &str) -> String {
+    use rustgis_data::error::ErrorCode;
+    // The second answer's code (a network timeout, #4972) leads the whole, unless the first has one.
+    let code = ErrorCode::from_message(second).filter(|_| ErrorCode::from_message(first).is_none());
+    let second = code.and_then(|code| second.strip_prefix(&code.message(""))).unwrap_or(second);
     let shared = first.match_indices(": ").filter_map(|(i, _)| first.get(..i + 2)).filter(|label| second.starts_with(label)).last();
-    match second.strip_prefix(shared.unwrap_or("")) {
+    let said = match second.strip_prefix(shared.unwrap_or("")) {
         Some(rest) if first != second => format!("{first} (asked again without the area's coordinate system: {rest})"),
         _ => first.to_string(),
+    };
+    match code {
+        Some(code) => code.message(said),
+        None => said,
     }
 }
 
@@ -2435,6 +2443,22 @@ fn fetch_records(url: &str, _: &str, _: Reach, _: bool) -> Result<(Vec<u8>, Reac
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    /// A second answer's code (a network timeout, #4972) leads the whole, both reasons kept; an
+    /// uncoded pair reads as before.
+    #[test]
+    fn a_coded_second_refusal_leads_with_its_code() {
+        let first = "https://csw.test/csw: service error: bad bbox";
+        let second = "[error.network-timeout] https://csw.test/csw: timeout: global";
+        assert_eq!(
+            super::refused_again(first, second),
+            "[error.network-timeout] https://csw.test/csw: service error: bad bbox (asked again without the area's coordinate system: timeout: global)"
+        );
+        assert_eq!(
+            super::refused_again(first, "https://csw.test/csw: http status: 500"),
+            "https://csw.test/csw: service error: bad bbox (asked again without the area's coordinate system: http status: 500)"
+        );
+    }
 
     /// A WFS type is asked again in degrees only on the server's refusal (an error status, its
     /// address set aside, or an exception report), never after a timeout, a cancel, an answer
@@ -2818,6 +2842,7 @@ mod tests {
             "with \"bbox\": [west, south, east, north] or \"view\", or for only those a \"where\" clause matches (SQL in the layer's field names)"
         );
         assert!(e.ends_with(said), "{e}");
+        assert!(e.starts_with("[error.network-timeout] "), "the code leads (#4972): {e}");
         assert!(s.map().layers.is_empty(), "nothing added");
         // In time (the command's own wait), the same pages make the whole layer.
         drop(shorter);
@@ -2905,6 +2930,7 @@ mod tests {
             if refused {
                 let Err(e) = result else { panic!("a WFS whose total the wait ended is refused") };
                 assert!(e.ends_with(&super::cut_by_wait(3)), "{e}");
+                assert!(e.starts_with("[error.network-timeout] "), "the code leads (#4972): {e}");
             } else {
                 let Ok((Downloaded::Bytes(bytes), _)) = result else { panic!("a WFS whose total matches is read") };
                 let doc: Value = serde_json::from_slice(&bytes).unwrap();

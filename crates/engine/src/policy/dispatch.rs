@@ -69,6 +69,9 @@ pub(crate) struct State {
     cursor: Option<Cursor>,
     epoch: Arc<std::sync::atomic::AtomicU64>,
     pub(super) work: super::downloads::Work,
+    /// The folder Project folder access works in instead of the saved project's
+    /// ([`crate::Session::grant_assistant_folder`]).
+    pub(super) folder: Option<super::GrantedFolder>,
 }
 struct Cursor {
     plan: Arc<Plan>,
@@ -138,7 +141,7 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology or calculate-geometry commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
             );
         };
         if !matches!(
@@ -166,9 +169,10 @@ impl Session {
                 | "style.apply"
                 | "layer.pasteSymbology"
                 | "edit.calculateGeometry"
+                | "info.fileLayers"
         ) {
             return Err(
-                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology or calculate-geometry commands can prepare a scoped read".into()
+                "only standalone identify, spectral, surface-elevation edits, archive, column-statistics, layer-chart, similarity, topology, shape-conversion, image-grid, size-by-field, routing, label-conversion, label-report, style-apply, paste-symbology, calculate-geometry or package-listing commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -531,6 +535,11 @@ impl Session {
     pub(crate) fn policy_allows_reserved(&self) -> bool {
         self.scope().kind.allows_reserved(self.policy.nodes.last().map(|n| &**n))
     }
+    /// Whether the call running is the user's own native dispatch (no named ingress scope), not an
+    /// Assistant's, agent's, plugin's or other caller's, whatever it was allowed or approved.
+    pub(crate) fn policy_caller_is_user(&self) -> bool {
+        matches!(self.scope().kind, Kind::User)
+    }
     /// Inherits the current named scope; absence is the documented trusted native convention.
     fn scope(&self) -> Scope {
         self.policy.scopes.last().cloned().unwrap_or_else(Scope::user)
@@ -769,6 +778,8 @@ impl Session {
                         s.guarded("Run Script", true, |s| crate::cmd::workflows::run_script_as(s, &json!({"script":script}), true))
                     })
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                self.sync_live_postgis();
                 // Not a command, so no `command_epilogue`: its lines' declaration check is raised here.
                 #[cfg(any(test, feature = "declaration-check"))]
                 if self.depth == 0 {
@@ -1058,7 +1069,22 @@ impl Session {
             }
             return Err(why);
         }
-        let op = self.authorize_unchecked(id, params)?;
+        // A plugin's GeoLibre run in the web app before the tools are loaded names no tool: said
+        // so (#3890), rather than as a tool no one published, after checking the permissions a
+        // GeoLibre run needs so permission errors still come first.
+        let op = self.authorize_unchecked(id, params).map_err(|e| match rustgis_data::error::ErrorCode::from_message(&e) {
+            Some(rustgis_data::error::ErrorCode::UnknownTool) => {
+                if let Some(hint) = crate::cmd::plugins::geolibre_runs::unloaded(self, id, params) {
+                    match self.host_effect(super::Effects::NONE.with(super::Effect::Edits).with(super::Effect::Files), "gp.run") {
+                        Ok(()) => hint,
+                        Err(perm) => perm,
+                    }
+                } else {
+                    e
+                }
+            }
+            _ => e,
+        })?;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(check) = &self.journal_replay
             && journal_external(&op.node, check.inputs.is_some() && self.depth == 0 && id == "layer.addData")
@@ -1245,6 +1271,8 @@ impl Session {
         // where every command runs (a script's or a task's lines too), so the next one allocates
         // above them.
         self.keep_field_floors();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_live_postgis();
         result
     }
     /// [`Self::invoke`], before field packages' id floors are kept.
@@ -1509,6 +1537,7 @@ impl Session {
             places: Vec::new(),
             file_places: None,
             file_given: None,
+            file_read: None,
             unlisted: crate::cmd::Unlisted::Unknown,
             display: Default::default(),
             children: Vec::new(),
@@ -1544,6 +1573,30 @@ impl Session {
             }
         }
         Some((ids, made))
+    }
+    /// Layer and table targets bound on the currently executing `gp.run` tool node, so a deferred
+    /// GeoLibre run can refuse inputs created during the same plugin command before staging.
+    /// Returns `None` if the expected `gp.run` tool child is missing so callers fail closed.
+    pub(crate) fn current_tool_targets(&self) -> Option<(Vec<(u64, u32, u64)>, Vec<u32>)> {
+        let node = self.policy.nodes.last().and_then(|n| n.children.first())?;
+        let mut layers = Vec::new();
+        let mut tables = Vec::new();
+        for target in &node.targets {
+            match target {
+                Target::Layer { key, .. } => layers.push((key.map, key.id, key.instance)),
+                Target::LayerInMap { map, id, instance, .. } => layers.push((*map, *id, *instance)),
+                Target::Table { id, .. } => tables.push(*id),
+                Target::Default { .. } => {
+                    for id in self.selected_layers().into_iter().chain(self.active_layer) {
+                        if let Some(layer) = self.map().layer(id) {
+                            layers.push((self.map().instance_id(), layer.id, layer.instance_id()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some((layers, tables))
     }
     /// Captures restricted authority only while an admitted operation is executing.
     pub(crate) fn continuation(&self) -> Result<Continuation, String> {
