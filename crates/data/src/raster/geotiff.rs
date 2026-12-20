@@ -2819,7 +2819,11 @@ fn read_image(
         }
         // A local system in metres, or of no unit, is a local engineering drawing (#1971).
         // A coverage asked for in a system is read in it, whatever its keys say.
-        (None, asked) if geo.engineering() && !matches!(asked, Some(Asked::Service(_))) => {
+        (None, Some(Asked::Service(asked))) if geo.engineering() => {
+            assumed = Some(Note::plain(format!("{}: read in {}, the system it was asked for in", geo.why_unplaced(), asked.label())));
+            asked
+        }
+        (None, _) if geo.engineering() => {
             if geo.local_unit.is_none() {
                 let name = geo.local.as_deref().unwrap_or_default();
                 assumed = Some(Note::loss(
@@ -2842,6 +2846,11 @@ fn read_image(
                 && [transform.origin_y, bottom].iter().all(|y| (-90.0..=90.0).contains(y));
             if let Some(code) = geo.unknown_epsg {
                 return Err(err(super::crs::unusable_epsg(code)));
+            }
+            // A `LOCAL_CS` in a unit other than metres is refused even when its numbers happen to
+            // fit in degrees, never assumed longitude/latitude (#1971).
+            if geo.local_cs {
+                return Err(geo.unplaced());
             }
             if geo.custom_error.is_some() && !degrees {
                 return Err(geo.unplaced());
@@ -4113,12 +4122,17 @@ mod tests {
     /// [`issue_4500_tiff`]'s file with no coordinate system (`None`), or a `LOCAL_CS["Drawing", …]`
     /// in the linear unit given (9001 for metres, 9002 for feet), or none (`Some(None)`).
     fn local_tiff(local: Option<Option<u16>>) -> Vec<u8> {
+        local_tiff_at(local, (23_500.0, 269_500.0), 0.64)
+    }
+
+    /// [`local_tiff`] placed at `origin` with pixel size `scale`.
+    fn local_tiff_at(local: Option<Option<u16>>, (ox, oy): (f64, f64), scale: f64) -> Vec<u8> {
         use tiff::encoder::{TiffEncoder, colortype};
         let mut out = std::io::Cursor::new(Vec::new());
         let mut enc = TiffEncoder::new(&mut out).unwrap_or_else(|e| panic!("{e}"));
         let mut img = enc.new_image::<colortype::Gray8>(2, 2).unwrap_or_else(|e| panic!("{e}"));
-        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[0.64, 0.64, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
-        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, 23_500.0, 269_500.0, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[scale, scale, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, ox, oy, 0.0][..]).unwrap_or_else(|e| panic!("{e}"));
         if let Some(unit) = local {
             let mut keys: Vec<u16> = vec![1, 1, 0, 2, 1025, 0, 1, 1, 1026, 34737, 8, 0];
             if let Some(unit) = unit {
@@ -4160,6 +4174,13 @@ mod tests {
         // A system given for it still wins.
         let given = read_4500(&local_tiff(Some(Some(9001))), Some(Asked::Given(Crs::from_epsg(2056).unwrap()))).unwrap();
         assert_eq!(given.crs, Crs::from_epsg(2056).unwrap());
+        // A coverage asked for in a system keeps it even when coordinates fit in degrees.
+        let asked = read_4500(&local_tiff_at(Some(Some(9001)), (0.0, 2.0), 1.0), Some(Asked::Service(Crs::WebMercator))).unwrap();
+        assert_eq!(asked.crs, Crs::WebMercator);
+        assert!(asked.lost.iter().any(|n| n.loss.is_none() && n.text.contains("the system it was asked for in")), "{:?}", asked.lost);
+        // A `LOCAL_CS` in feet is refused even when its numbers fit in degrees, never assumed LonLat.
+        let small_feet = read_4500(&local_tiff_at(Some(Some(9002)), (0.0, 2.0), 1.0), None).unwrap_err().to_string();
+        assert!(small_feet.contains("in a unit other than metres"), "{small_feet}");
         // An .aux.xml sidecar naming the same system says nothing; another overrides it, said.
         for (srs, crs, said) in [("ENGINEERING", Crs::Engineering, false), ("EPSG:2056", Crs::from_epsg(2056).unwrap(), true)] {
             let pam = super::super::pam::parse(&format!("<PAMDataset><SRS>{srs}</SRS></PAMDataset>"));

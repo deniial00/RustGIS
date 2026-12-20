@@ -3941,7 +3941,7 @@ impl Session {
                     // Said here, with its code, not again as a read that failed.
                     let _ = rl.error_unsaid();
                     rl.data = None;
-                    misplaced.push(why);
+                    misplaced.push((l.name.clone(), why));
                     continue;
                 }
                 if let Some((read_id, landed)) = rl.take_landed_inputs()
@@ -3975,8 +3975,22 @@ impl Session {
                 }
             }
         }
-        for why in misplaced {
-            self.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedUnreadableLayer, why));
+        match &misplaced[..] {
+            [] => {}
+            [(_, one)] => {
+                self.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedUnreadableLayer, one.clone()));
+            }
+            many => {
+                let names: Vec<String> = many.iter().map(|(n, _)| n.clone()).collect();
+                self.say(rustgis_data::loss::Note::loss(
+                    rustgis_data::loss::LossCode::DroppedUnreadableLayer,
+                    format!(
+                        "{} raster layers aren't shown because their files are the other kind than their map's: {}: add each to a map of its own",
+                        many.len(),
+                        names_said(&names)
+                    ),
+                ));
+            }
         }
         // A cloud-optimised GeoTIFF drawn as a tile layer (a dated series, a data cube's file,
         // AlphaEarth) whose header wasn't in as it was added (the browser, a project opened):

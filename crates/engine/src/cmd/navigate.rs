@@ -1781,11 +1781,18 @@ fn tiff_names_engineering(r: &rustgis_map::RasterLayer) -> bool {
         return r.file_name.as_deref().is_some_and(rustgis_data::raster::is_tiff_name)
             && named(read_image_grid(std::io::Cursor::new(&bytes[..])));
     }
-    r.path
-        .as_deref()
-        .filter(|p| rustgis_data::raster::is_tiff_name(p) && rustgis_map::paths::is_local(p))
-        .and_then(|p| std::fs::File::open(p).ok())
-        .is_some_and(|f| named(read_image_grid(std::io::BufReader::new(f))))
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        r.path
+            .as_deref()
+            .filter(|p| rustgis_data::raster::is_tiff_name(p) && rustgis_map::paths::is_local(p))
+            .and_then(|p| std::fs::File::open(p).ok())
+            .is_some_and(|f| named(read_image_grid(std::io::BufReader::new(f))))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        false
+    }
 }
 
 /// Why raster `r` named `name`, as read, can't be shown on a map that is (`drawing`) or isn't a

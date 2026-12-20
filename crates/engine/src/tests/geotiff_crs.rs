@@ -412,6 +412,20 @@ fn a_raster_drawing_known_once_read_never_lands_on_a_map_of_the_other_kind() {
         // Unshown, it is placed nowhere: the map's own commands still run.
         s.run("map.viewMode", &json!({"mode": "global"})).unwrap();
     }
+    // Two misplaced rasters landing together emit one DroppedUnreadableLayer notice with a count.
+    let file2 = dir.join("again2.tif");
+    std::fs::copy(&placed.0, &file2).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": file2})).unwrap();
+    s.run("layer.addData", &json!({"path": file2})).unwrap();
+    let rgis2 = dir.join("again2.rgis");
+    s.run("project.save", &json!({"path": rgis2})).unwrap();
+    std::fs::copy(&drawing.0, &file2).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("project.open", &json!({"path": rgis2})).unwrap();
+    let dropped: Vec<_> = s.notices.iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedUnreadableLayer)).collect();
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    assert!(dropped[0].text.starts_with("2 raster layers aren't shown"), "{dropped:?}");
 }
 
 /// A `"crs"` given for a TIFF with no GeoTIFF tags has nothing to place: it opens as a scan, and a
