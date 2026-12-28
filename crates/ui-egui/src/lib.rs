@@ -98,6 +98,7 @@ pub mod layout_reach;
 mod matchcount;
 mod measure_units;
 mod modeldesigner;
+mod move_token;
 mod navui;
 mod nldiui;
 mod opendataui;
@@ -7924,6 +7925,7 @@ impl RustGisApp {
                 // A refusal is told with what the server said (#509).
                 let slot = fetch_detailed_into(&caps);
                 // The dialog shows the address connected to, however the connection was asked for.
+                self.dialogs.move_token = Default::default();
                 self.dialogs.text = rustgis_engine::data::login_address::inner(url).to_string();
                 self.dialogs.connection = connection;
                 self.ui.service = Some(ServiceConn {

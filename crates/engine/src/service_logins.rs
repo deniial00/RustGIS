@@ -221,6 +221,16 @@ static STORE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Keeps the login of `c` on this computer, replacing an earlier one of its own or a damaged
 /// value; whether it was kept. Another connection's or a newer version's value is left unchanged.
 pub fn save(store: Store<'_>, c: &Connection, secret: &str) -> bool {
+    save_login(store, c, secret, true)
+}
+
+/// Moving a pasted token is never consent to replace a stored login, even one left behind
+/// under the same id by an earlier session. Check under the same lock as ordinary saves.
+pub(crate) fn save_new(store: Store<'_>, c: &Connection, secret: &str) -> bool {
+    save_login(store, c, secret, false)
+}
+
+fn save_login(store: Store<'_>, c: &Connection, secret: &str, replace: bool) -> bool {
     let Some(store) = store else { return false };
     if c.id.is_empty() || c.auth.is_empty() {
         return false;
@@ -229,7 +239,7 @@ pub fn save(store: Store<'_>, c: &Connection, secret: &str) -> bool {
     let Ok(value) = encode(c, &origin, secret) else { return false };
     let _held = STORE_WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match store.load(&account(&c.id)) {
-        Ok(Some(previous)) if owner(&previous, c, Some(&origin)) == Owner::Other => return false,
+        Ok(Some(previous)) if !replace || owner(&previous, c, Some(&origin)) == Owner::Other => return false,
         Err(_) => return false,
         _ => {}
     }
