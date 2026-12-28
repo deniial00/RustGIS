@@ -1,0 +1,223 @@
+//! A vector archive in the Format pane. Edit one paint property at a time: the other
+//! rules (including labels), their order, zoom ranges, filters and expressions survive.
+
+use crate::RustGisApp;
+use crate::widgets::{Dragged, one_step_per_press, rgba_button};
+use egui::{Id, Ui};
+use rustgis_engine::map::Rgba;
+use rustgis_engine::render::{rustgis_tiles, tile_source_layers, tile_spec};
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+/// One bounded style, not the archive or any tiles. Undo, reload and commands can all
+/// change the source list or look without going through the pane.
+#[derive(Clone)]
+struct Rules {
+    key: Id,
+    layers: Arc<Vec<Value>>,
+}
+
+/// When the selected layer is a vector archive, show its source layers instead of a
+/// graphic. The archive header can still be on its way.
+pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
+    let Some(i) = app.session.selected_tile() else { return false };
+    let map = app.session.map();
+    let Some(tile) = map.tiles.get(i) else { return false };
+    let Some(names) = tile_source_layers(tile).filter(|n| !n.is_empty()) else { return false };
+    let id = Id::unique(("tile_format", map.instance_id(), i, &tile.url));
+    let key = id.with((&names, &tile.layers, &tile.style_layers));
+    let cache = Id::unique("tile_format_rules");
+    let rules = match ui.data(|d| d.get_temp::<Rules>(cache)).filter(|r| r.key == key) {
+        Some(r) => r,
+        None => {
+            let Some(layers) = rustgis_tiles::source::editable_archive_layers(&tile_spec(tile), &names) else {
+                ui.label(tl!("The archive's style couldn't be read."));
+                return true;
+            };
+            let rules = Rules { key, layers: Arc::new(layers) };
+            ui.data_mut(|d| d.insert_temp(cache, rules.clone()));
+            rules
+        }
+    };
+    ui.strong(&tile.name);
+    ui.label(tl!("Source layer"));
+    let mut selected =
+        ui.data(|d| d.get_temp::<String>(id)).filter(|n| names.contains(n)).unwrap_or_else(|| names.first().cloned().unwrap_or_default());
+    egui::ComboBox::from_id_salt(id).selected_text(&selected).width(ui.available_width()).truncate().show_ui(ui, |ui| {
+        for name in &names {
+            if ui.selectable_label(name == &selected, name).clicked() {
+                selected.clone_from(name);
+                ui.data_mut(|d| d.insert_temp(id, selected.clone()));
+            }
+        }
+    });
+    if tile.hidden_layers.contains(&selected) {
+        ui.weak(tl!("Switched off in Layers"));
+    }
+    let mut edited = None;
+    let mut reset = false;
+    let mut picked = None;
+    ui.add_enabled_ui(!crate::reading_a_project(app), |ui| {
+        let mut missing = vec![("fill", tl!("Add fill")), ("line", tl!("Add stroke")), ("circle", tl!("Add points"))];
+        for (index, rule) in
+            rules.layers.iter().enumerate().filter(|(_, l)| l.get("source-layer").and_then(Value::as_str) == Some(&selected))
+        {
+            let Some(kind) = rule.get("type").and_then(Value::as_str) else { continue };
+            let heading = match kind {
+                "fill" | "fill-extrusion" => tl!("Polygons"),
+                "line" => tl!("Lines and outlines"),
+                "circle" => tl!("Points"),
+                _ => continue,
+            };
+            missing.retain(|(k, _)| *k != kind && !(kind == "fill-extrusion" && *k == "fill"));
+            ui.separator();
+            ui.strong(heading);
+            if let Some(name) = rule.get("id").and_then(Value::as_str) {
+                ui.weak(name);
+            }
+            if rule.get("paint").is_some_and(|p| !p.is_object()) {
+                ui.label(tl!("This rule's paint is not an object."));
+                continue;
+            }
+            let row = id.with((&selected, index));
+            let mut form = Paint { row, rule, change: None, picked: None };
+            egui::Grid::new(row).num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| form.fields(ui, kind));
+            if let Some((property, value)) = form.change {
+                let mut layers = rules.layers.as_ref().clone();
+                if let Some(layer) = layers.get_mut(index) {
+                    layer["paint"][property] = value;
+                    edited = Some(layers);
+                    picked = form.picked;
+                }
+            }
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for (kind, label) in missing {
+                if ui.button(label).clicked() {
+                    let mut layers = rules.layers.as_ref().clone();
+                    let ids = layers.iter().filter_map(|l| l.get("id")?.as_str()).collect::<std::collections::HashSet<_>>();
+                    let name = (0..=ids.len()).map(|n| format!("shape-{n}")).find(|n| !ids.contains(n.as_str()));
+                    layers.push(json!({"id":name,"source-layer":selected,"type":kind}));
+                    edited = Some(layers);
+                }
+            }
+        });
+        reset = ui
+            .add_enabled(!tile.style_layers.is_empty(), egui::Button::new(tl!("Reset archive style")))
+            .on_hover_text(tl!("Remove the custom style for all source layers, keeping their visibility."))
+            .clicked();
+    });
+    if reset || edited.is_some() {
+        if let Some(r) = picked {
+            one_step_per_press(app, &r);
+        }
+        let mut params = json!({"index": i});
+        params["styleLayers"] = edited.map_or(Value::Null, Value::Array);
+        let _ = app.run("map.setTiles", params);
+    }
+    true
+}
+
+/// Only a settled edit replaces a property. A data-driven value has no single colour
+/// or number to display: mark it rather than implying the fallback is its current value.
+struct Paint<'a> {
+    row: Id,
+    rule: &'a Value,
+    change: Option<(&'static str, Value)>,
+    picked: Option<egui::Response>,
+}
+
+impl Paint<'_> {
+    fn fields(&mut self, ui: &mut Ui, kind: &str) {
+        match kind {
+            "fill" => {
+                self.color(ui, tl!("Fill"), "fill-color");
+                self.color(ui, tl!("Outline"), "fill-outline-color");
+                self.opacity(ui, "fill-opacity");
+            }
+            "fill-extrusion" => {
+                self.color(ui, tl!("Fill"), "fill-extrusion-color");
+                self.opacity(ui, "fill-extrusion-opacity");
+            }
+            "line" => {
+                self.color(ui, tl!("Stroke"), "line-color");
+                self.number(ui, tl!("Width"), "line-width", 1.0, 512.0, 1.0);
+                self.opacity(ui, "line-opacity");
+            }
+            "circle" => {
+                self.color(ui, tl!("Fill"), "circle-color");
+                self.number(ui, tl!("Point size"), "circle-radius", 5.0, 512.0, 2.0);
+                self.color(ui, tl!("Stroke"), "circle-stroke-color");
+                self.number(ui, tl!("Width"), "circle-stroke-width", 0.0, 64.0, 1.0);
+                self.opacity(ui, "circle-opacity");
+            }
+            _ => {}
+        }
+    }
+
+    fn color(&mut self, ui: &mut Ui, label: &str, key: &'static str) {
+        let value = self.rule.get("paint").and_then(|p| p.get(key));
+        let color = value.and_then(Value::as_str).and_then(rustgis_tiles::style::parse_color).map(Rgba);
+        let caption = ui.label(label);
+        ui.horizontal(|ui| {
+            let shown = color.unwrap_or(Rgba::rgb(0, 0, 0));
+            let (response, picked) = rgba_button(ui, shown);
+            let response = response.labelled_by(caption.id);
+            if let Some(c) = picked {
+                self.change = Some((key, json!(c.hex())));
+                self.picked = Some(response);
+            }
+            if let Some(c) = color {
+                ui.weak(c.hex());
+            } else if value.is_some() || key == "fill-outline-color" {
+                ui.weak(if value.is_some() { tl!("Varies") } else { tl!("None") });
+                if use_fixed(ui) {
+                    self.change = Some((key, json!(shown.hex())));
+                }
+            }
+        });
+        ui.end_row();
+    }
+
+    fn opacity(&mut self, ui: &mut Ui, key: &'static str) {
+        self.number(ui, tl!("Opacity"), key, 1.0, 100.0, 100.0);
+    }
+
+    fn number(&mut self, ui: &mut Ui, label: &str, key: &'static str, default: f64, max: f64, scale: f64) {
+        let value = self.rule.get("paint").and_then(|p| p.get(key));
+        let mut number = value.and_then(Value::as_f64).unwrap_or(default) * scale;
+        let caption = ui.label(label);
+        ui.horizontal(|ui| {
+            let saved = number;
+            let drag = Dragged::lend(ui, self.row.with(key), &mut number);
+            let suffix = if key.ends_with("-opacity") { "%" } else { " px" };
+            let response = ui
+                .add(
+                    egui::DragValue::new(&mut number)
+                        .update_while_editing(false)
+                        .speed(0.25)
+                        .range(0.0..=max)
+                        .clamp_existing_to_range(false)
+                        .suffix(suffix),
+                )
+                .labelled_by(caption.id);
+            response.widget_info(|| egui::WidgetInfo { label: Some(label.to_string()), ..egui::WidgetInfo::drag_value(true, number) });
+            let changed = drag.settled(ui, &response, &mut number) && number != saved;
+            let replace = if value.is_some_and(|v| !v.is_number()) {
+                ui.weak(tl!("Varies"));
+                use_fixed(ui)
+            } else {
+                false
+            };
+            if changed || replace {
+                self.change = Some((key, json!(number / scale)));
+            }
+        });
+        ui.end_row();
+    }
+}
+
+fn use_fixed(ui: &mut Ui) -> bool {
+    ui.small_button(tl!("Use value")).on_hover_text(tl!("Set this property to the fixed value shown.")).clicked()
+}

@@ -855,21 +855,55 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                     continue;
                 }
                 // How near counts, for what `draw` would draw of it (nothing: not reported).
+                let mut shape = layer.kind;
                 let reach = match layer.kind {
-                    LayerKind::Fill | LayerKind::FillExtrusion if f.kind == GeomKind::Polygon && layer.fill_color(&ctx).is_some() => tol_px,
-                    LayerKind::Line if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon) && layer.line_color(&ctx).is_some() => {
+                    LayerKind::Fill | LayerKind::FillExtrusion if f.kind == GeomKind::Polygon && layer.fill_opacity(&ctx) > 0.0 => {
+                        // With only the outline visible, test the rings rather than their interior.
+                        if pattern(layer).is_some() || layer.fill_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            tol_px
+                        } else if layer.fill_outline_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            shape = LayerKind::Line;
+                            tol_px + 0.375
+                        } else {
+                            continue;
+                        }
+                    }
+                    LayerKind::Line
+                        if matches!(f.kind, GeomKind::LineString | GeomKind::Polygon)
+                            && layer.line_opacity(&ctx) > 0.0
+                            && layer.line_color(&ctx).is_some_and(|c| c[3] > 0) =>
+                    {
                         let w = layer.line_width(&ctx);
                         if !(w.is_finite() && w > 0.0) {
                             continue;
                         }
-                        tol_px + w / 2.0
+                        tol_px + w.min(512.0) / 2.0
                     }
-                    LayerKind::Circle if f.kind == GeomKind::Point && layer.circle_color(&ctx).is_some() => {
+                    LayerKind::Circle if f.kind == GeomKind::Point && layer.circle_opacity(&ctx) > 0.0 => {
                         let r = layer.circle_radius(&ctx);
                         if !(r.is_finite() && r > 0.0) {
                             continue;
                         }
-                        tol_px + r
+                        let stroke = if layer.circle_stroke_color(&ctx).is_some_and(|c| c[3] > 0) {
+                            layer.circle_stroke_width(&ctx).clamp(0.0, 64.0)
+                        } else {
+                            0.0
+                        };
+                        let radius = r.min(256.0);
+                        if layer.circle_color(&ctx).is_none_or(|c| c[3] == 0) {
+                            // Only the stroke is visible. The centre of a hollow point isn't a hit.
+                            let inner = (radius - stroke / 2.0 - tol_px).max(0.0) * px;
+                            let outer = (radius + stroke / 2.0 + tol_px) * px;
+                            if stroke == 0.0
+                                || !f.geometry.iter().flatten().any(|q| {
+                                    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+                                    inner <= d && d <= outer
+                                })
+                            {
+                                continue;
+                            }
+                        }
+                        tol_px + radius + stroke / 2.0
                     }
                     // A label or icon's point, as near as a small symbol.
                     LayerKind::Symbol
@@ -880,7 +914,7 @@ pub fn pick(spec: &Spec, x: f64, y: f64, m_per_px: f64, tol_px: f32, limit: usiz
                     }
                     _ => continue,
                 };
-                if !hits(f, layer.kind, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
+                if !hits(f, shape, p, reach * px) || !seen.insert((src_id.to_string(), ti, l.name.clone(), fi)) {
                     continue;
                 }
                 out.features.push(Picked { source_layer: l.name.clone(), id: f.id, kind: f.kind, props: f.props.clone() });
@@ -2169,6 +2203,29 @@ pub(crate) mod tests {
         let (x, y) = at(1024.0 - 80.0, 2048.0);
         let empty = pick(&spec, x, y, m_per_px, 3.0, 10);
         assert!(empty.features.is_empty() && empty.errors.is_empty(), "{empty:?}");
+        // The same loaded tile, with an edited fill, stroke and point. Check pixels
+        // and the reach of identify, including a transparent stroke and a hollow circle.
+        let painted = Spec {
+            style_layers: r##"[
+                {"id":"p","type":"fill","source-layer":"parks","paint":{"fill-color":"#ff0000","fill-opacity":0.5}},
+                {"id":"r","type":"line","source-layer":"roads","paint":{"line-color":"#00ff00","line-width":12,"line-opacity":0}},
+                {"id":"c","type":"circle","source-layer":"pois","paint":{"circle-color":"transparent","circle-radius":9,"circle-stroke-width":6,"circle-stroke-color":"#0000ff"}}
+            ]"##.into(),
+            ..spec.clone()
+        };
+        let mut image = Pixmap::new(256, 256).unwrap();
+        let frame = Frame { left: -half, top: half, m_per_px, ppp: 1.0 };
+        let drawn = draw(&mut image, &painted, 1.0, &frame, false);
+        assert!(drawn.error.is_none(), "{:?}", drawn.error);
+        let park = image.pixel(128, 128).unwrap();
+        assert!((127..=128).contains(&park.alpha()) && park.red() == park.alpha());
+        assert_eq!(image.pixel(128, 31).unwrap().alpha(), 0);
+        assert_eq!(image.pixel(218, 218).unwrap().alpha(), 0);
+        assert_eq!(image.pixel(229, 218).unwrap().blue(), 255);
+        for (u, v, count) in [(2048.0, 2048.0, 1), (200.0, 500.0, 0), (3500.0, 3500.0, 0), (3676.0, 3500.0, 1)] {
+            let (x, y) = at(u, v);
+            assert_eq!(pick(&painted, x, y, m_per_px, 0.1, 10).features.len(), count, "{u}, {v}");
+        }
         // What a style doesn't draw isn't picked: a label with no text, a line drawn with a pattern.
         let styled = Spec {
             style_layers: r#"[{"id": "l", "type": "symbol", "source": "x", "source-layer": "pois", "layout": {"text-field": "{missing}"}},

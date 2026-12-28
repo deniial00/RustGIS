@@ -1990,7 +1990,7 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
         action = Some(("map.setTiles", json!({"index": i, "visible": !tile.visible})));
     } else if ar_resp.is_some_and(|a| a.clicked()) {
         action = Some(("map.expandTiles", json!({"index": i})));
-    } else if resp.clicked() && !picked {
+    } else if resp.clicked() && (!picked || crate::graphicformat::selected(app).is_some()) {
         action = Some(("map.selectTiles", json!({"index": i})));
     }
     let mut hover = if elided { format!("{shown}\n{}", tile.url) } else { tile.url.clone() };
@@ -2003,8 +2003,17 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
         hover.push_str(detail);
     }
     let resp = resp.on_hover_text(hover);
+    let mut format = false;
     crate::widgets::show_context_menu(&resp, |ui| {
         service_login_menu(app, ui, &tile.connection);
+        if sources.is_some()
+            && (app.session.active_layout.is_none() || crate::layoutview::detached(app) || app.mb.shown())
+            && ui.button(tl!("Format source layers…")).clicked()
+        {
+            format = true;
+            action = Some(("map.selectTiles", json!({"index": i})));
+            ui.close();
+        }
         // Stored bounds, an archive, a GeoTIFF or a TileJSON document say what the layer covers.
         if tile.bounds.is_some()
             || matches!(tile.kind, TileKind::PmTiles | TileKind::Cog)
@@ -2178,8 +2187,11 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
     {
         action = Some(a);
     }
-    if let Some((cmd, p)) = action {
-        let _ = app.run(cmd, p);
+    if let Some((cmd, p)) = action
+        && app.run(cmd, p).is_ok()
+        && format
+    {
+        app.ui.open_right(crate::RightPane::Format);
     }
     r
 }
@@ -13951,6 +13963,71 @@ pub(crate) mod tests {
         h.run_steps(4);
         assert!(h.query_by_label("Hide legend and source layers").is_some());
         assert!(h.query_by_role_and_label(egui::Role::CheckBox, "roads").is_some());
+
+        // The archive menu opens Format. Point size is a diameter; the style saves
+        // radius. Neither the road rules nor the archive's visibility are lost.
+        use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+        h.get_by_label("town").click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Format source layers…").click();
+        h.run_steps(4);
+        let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Point size").accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_tree: tree,
+            target_node: node,
+            data: Some(ActionData::NumericValue(18.0)),
+        }));
+        h.run_steps(3);
+        let tile = &h.state().session.map().tiles[0];
+        let rules: Vec<Value> = serde_json::from_str(&tile.style_layers).unwrap();
+        let radius = |id: &str| rules.iter().find(|r| r["id"] == id).unwrap()["paint"]["circle-radius"].as_f64().unwrap();
+        assert_eq!((radius("water-point"), radius("roads-point")), (9.0, 3.0));
+        assert!(tile.hidden_layers.is_empty());
+        h.get_by_label("Reset archive style").click();
+        h.run_steps(3);
+        assert!(h.state().session.map().tiles[0].style_layers.is_empty());
+
+        // Drawing the pane must not clamp a wide stroke, replace expressions,
+        // or put another edit on top of the command (including after Undo).
+        let initial = json!([{"id":"shore","type":"line","source-layer":"water","paint":{
+            "line-width":600,"line-opacity":["get","visibility"],"line-color":["get","colour"]
+        }}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":initial})).unwrap();
+        h.run_steps(4);
+        let style = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            serde_json::from_str::<Value>(&h.state().session.map().tiles[0].style_layers).unwrap()
+        };
+        assert_eq!(style(&h), initial);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.state().session.map().tiles[0].style_layers.is_empty());
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(style(&h), initial);
+        for _ in 0..2 {
+            h.query_all_by_label("Use value").next().unwrap().click();
+            h.run_steps(3);
+        }
+        let fixed = style(&h);
+        assert_eq!(fixed[0]["paint"]["line-opacity"], 1.0);
+        assert_eq!(fixed[0]["paint"]["line-color"], "#000000");
+        assert_eq!(fixed[0]["paint"]["line-width"], 600);
+
+        // A text row and a tile layer can both stay selected. The last choice
+        // wins, including Edit Text on a row that was already selected.
+        let added = h.state_mut().run("graphics.add", json!({"shape":"text","points":[[10,50]],"text":"Harbour"})).unwrap();
+        let (layer, row) = (added["layer"].as_u64().unwrap() as u32, added["row"].as_u64().unwrap() as usize);
+        h.state_mut().run("map.selectTiles", json!({"index":0})).unwrap();
+        h.state_mut().run("select.rows", json!({"layer":layer,"rows":[row]})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
+        h.get_by_label("town").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Reset archive style").is_some());
+        crate::graphicformat::edit(h.state_mut(), layer, row).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
