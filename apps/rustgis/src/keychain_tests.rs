@@ -134,6 +134,7 @@ fn desktop_keychain() {
 
 fn launch(phase: &str, store: Arc<Scoped>) {
     let saving = phase == "save";
+    let prefs_path = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
     let mut services = prefs::services();
     services.secrets = Some(store.clone());
     chatgpt::set_secret_store(Some(store.clone()));
@@ -144,6 +145,7 @@ fn launch(phase: &str, store: Arc<Scoped>) {
         save("assistant_provider", "custom");
         save("assistant_remember_key", "on");
         save("assistant_key_custom", API_KEY);
+        assert!(fs::read_to_string(&prefs_path).unwrap().contains(API_KEY));
     }
     let mut app = RustGisApp::new(Session::new(Project::default())).with_services(services);
     app.run("ui.pane.assistant", Value::Null).unwrap();
@@ -160,9 +162,12 @@ fn launch(phase: &str, store: Arc<Scoped>) {
     until(&mut h, "Assistant key did not load", |h| {
         h.state().assistant.config().is_some_and(|cfg| cfg.key == expected) && h.query_by_label(REMEMBER).is_some()
     });
+    if saving {
+        // The form can use the legacy value before poll_keys receives the migration reply.
+        until(&mut h, "legacy key was not cleared", |_| !fs::read_to_string(&prefs_path).unwrap().contains(API_KEY));
+    }
     assert_eq!(store.load(AI).unwrap(), Some(Secret::new(expected)));
     if saving {
-        assert!(!fs::read_to_string(prefs::dir().unwrap().join(rustgis_engine::prefs::FILE)).unwrap().contains(API_KEY));
         #[cfg(windows)]
         {
             let oversized = SENTINEL.repeat(120);
@@ -180,7 +185,7 @@ fn launch(phase: &str, store: Arc<Scoped>) {
     connections(h.state_mut(), &store, saving);
     sign_in(&store, saving);
     h.step();
-    let prefs = fs::read_to_string(prefs::dir().unwrap().join(rustgis_engine::prefs::FILE)).unwrap();
+    let prefs = fs::read_to_string(prefs_path).unwrap();
     let auth = fs::read_to_string(chatgpt::auth_path().unwrap()).unwrap();
     let project = h.state_mut().session.project.saved_text(None).unwrap().0;
     for text in [&prefs, &auth, &project] {
@@ -193,6 +198,7 @@ fn until(h: &mut Harness<'_, RustGisApp>, message: &str, ready: impl Fn(&Harness
     while !ready(h) {
         assert!(start.elapsed() < Duration::from_secs(60), "{message}");
         h.step();
+        std::thread::sleep(Duration::from_millis(10)); // test-wait: throttle frame polling while the OS may be prompting
     }
 }
 
