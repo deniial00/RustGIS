@@ -981,7 +981,8 @@ coordinates for degrees. For a layer without a system of its own, the default is
 [project's coordinate system](maps.md#the-projects-coordinate-system) where usable, otherwise
 WGS 84. If the project's vertical system doesn't match the layer's heights or their reference is
 unknown, the notice names the system used for x and y. GeoPackage, FlatGeobuf and GeoParquet can
-still record the layer's own vertical system alongside it.
+still record the layer's own named vertical system alongside it. If a known height reference can't
+be written, the export says so ([`dropped.vertical-crs`](loss-codes.md#dropped.vertical-crs)).
 `share.exportLayer` takes `"crs"` to choose
 another, such as `{"layer": "Parcels", "path": "parcels.gpkg", "crs": "EPSG:4647"}`. GeoJSON, KML
 and GPX are always written in WGS 84. CSV is written in WGS 84 (`longitude` and `latitude`) unless

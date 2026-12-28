@@ -550,7 +550,7 @@ pub fn default_export_in(ds: &Dataset, path: &str, project: Option<Crs>) -> (Crs
         return (
             flat,
             Some(format!(
-                "{path}: x and y written in {}, the horizontal part of the project's coordinate system ({}). The heights of {} aren't known to use the project's vertical system; the file keeps their own where supported. Give a \"crs\" to write another",
+                "{path}: x and y written in {}, the horizontal part of the project's coordinate system ({}). Its vertical part wasn't used because the heights of {} aren't known to be in that system. Give a \"crs\" to write another",
                 flat.label(),
                 p.label(),
                 ds.name
