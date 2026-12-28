@@ -1,4 +1,4 @@
-//! A vector archive in the Format pane. Edit one paint property at a time: the other
+//! A vector archive in the Format pane. Edit only the settled paint properties: other
 //! rules (including labels), their order, zoom ranges, filters and expressions survive.
 
 use crate::RustGisApp;
@@ -26,7 +26,7 @@ fn rules_key(id: Id, names: &[String], tile: &TileLayer) -> Id {
 }
 
 /// When the selected layer is a vector archive, show its source layers instead of a
-/// graphic. The archive header can still be on its way.
+/// graphic. Fall back while the archive header is on its way.
 pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
     let Some(i) = app.session.selected_tile() else { return false };
     let map = app.session.map();
@@ -94,14 +94,21 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
                 continue;
             }
             let row = id.with((&selected, index));
-            let mut form = Paint { boxes: rules.boxes.with((&selected, index)), rule, change: None, picked: None };
+            let mut form = Paint { boxes: rules.boxes.with((&selected, index)), rule, changes: Vec::new(), picked: None };
             egui::Grid::new(row).num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| form.fields(ui, kind));
-            if let Some((property, value)) = form.change {
-                let mut layers = rules.layers.as_ref().clone();
-                if let Some(layer) = layers.get_mut(index) {
-                    layer["paint"][property] = value;
-                    edited = Some(layers);
-                    picked = form.picked;
+            // A click can commit a typed number as well as the control it hits,
+            // even in another rule. Save them together in the same undo step.
+            if !form.changes.is_empty() {
+                let layers = edited.get_or_insert_with(|| rules.layers.as_ref().clone());
+                if let Some(layer) = layers.get_mut(index).and_then(Value::as_object_mut)
+                    && let Some(paint) = layer.entry("paint").or_insert_with(|| json!({})).as_object_mut()
+                {
+                    for (property, value) in form.changes {
+                        paint.insert(property.into(), value);
+                    }
+                    if form.picked.is_some() {
+                        picked = form.picked;
+                    }
                 }
             }
         }
@@ -109,11 +116,10 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
             for (kind, label) in missing {
                 if ui.button(label).clicked() {
-                    let mut layers = rules.layers.as_ref().clone();
+                    let layers = edited.get_or_insert_with(|| rules.layers.as_ref().clone());
                     let ids = layers.iter().filter_map(|l| l.get("id")?.as_str()).collect::<std::collections::HashSet<_>>();
                     let name = (0..=ids.len()).map(|n| format!("shape-{n}")).find(|n| !ids.contains(n.as_str()));
                     layers.push(json!({"id":name,"source-layer":selected,"type":kind}));
-                    edited = Some(layers);
                 }
             }
         });
@@ -127,7 +133,7 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
             one_step_per_press(app, &r);
         }
         let mut params = json!({"index": i});
-        params["styleLayers"] = edited.map_or(Value::Null, Value::Array);
+        params["styleLayers"] = if reset { Value::Null } else { edited.map_or(Value::Null, Value::Array) };
         // A refusal (a style past the size a project keeps) is said by the command.
         let ran = app.run("map.setTiles", params).is_ok();
         if let (true, false, Some(tile)) = (ran, reset, app.session.map().tiles.get(i))
@@ -145,7 +151,7 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
 struct Paint<'a> {
     boxes: Id,
     rule: &'a Value,
-    change: Option<(&'static str, Value)>,
+    changes: Vec<(&'static str, Value)>,
     picked: Option<egui::Response>,
 }
 
@@ -186,7 +192,7 @@ impl Paint<'_> {
             let (response, picked) = rgba_button(ui, shown);
             let response = response.labelled_by(caption.id);
             if let Some(c) = picked {
-                self.change = Some((key, json!(c.hex())));
+                self.changes.push((key, json!(c.hex())));
                 self.picked = Some(response);
             }
             if let Some(c) = color {
@@ -194,7 +200,7 @@ impl Paint<'_> {
             } else if value.is_some() || matches!(key, "fill-outline-color" | "circle-stroke-color") {
                 ui.weak(if value.is_some() { tl!("Varies") } else { tl!("None") });
                 if use_fixed(ui) {
-                    self.change = Some((key, json!(shown.hex())));
+                    self.changes.push((key, json!(shown.hex())));
                 }
             }
         });
@@ -214,7 +220,10 @@ impl Paint<'_> {
             ui.horizontal(|ui| {
                 let saved = number;
                 let drag = Dragged::lend(ui, boxed, &mut number);
-                let suffix = if key.ends_with("-opacity") { "%" } else { " px" };
+                let percent = key.ends_with("-opacity");
+                let suffix = if percent { "%" } else { " px" };
+                // Keep precise sizes, but don't show round-off from multiplying opacity by 100.
+                let shown = |n: f64| if percent { egui::emath::format_with_decimals_in_range(n, 0..=6) } else { n.to_string() };
                 let response = ui
                     .add(
                         egui::DragValue::new(&mut number)
@@ -222,6 +231,13 @@ impl Paint<'_> {
                             .speed(0.25)
                             .range(0.0..=max)
                             .clamp_existing_to_range(false)
+                            // Blur parses and clamps even untouched text. Leave the saved
+                            // value alone, including widths beyond the editor's range.
+                            .custom_formatter(|n, _| shown(n))
+                            .custom_parser(|s| {
+                                let s = s.trim();
+                                if s == shown(saved) { None } else { s.parse::<f64>().ok().filter(|n| n.is_finite()) }
+                            })
                             .suffix(suffix),
                     )
                     .labelled_by(caption.id);
@@ -234,7 +250,7 @@ impl Paint<'_> {
                     false
                 };
                 if changed || replace {
-                    self.change = Some((key, json!(number / scale)));
+                    self.changes.push((key, json!(number / scale)));
                 }
             });
         });

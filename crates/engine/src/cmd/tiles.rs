@@ -1272,10 +1272,13 @@ fn named_layers(value: &Value) -> Result<Vec<String>, String> {
 }
 
 /// Only layers drawn by `archive_style` or `vector_style` take an inline look.
-fn takes_style(t: &TileLayer, names: Option<&[String]>) -> Result<(), String> {
-    // As on add, store an archive's vector rules independently of its header. A
-    // replay must not start a read or depend on when its local or remote data arrive.
-    if !matches!(t.kind, TileKind::Vector | TileKind::PmTiles | TileKind::MbTiles) {
+fn takes_style(t: &TileLayer, names: Option<&[String]>, style: Option<&str>) -> Result<(), String> {
+    // Never wait on metadata during replay. Refuse an override on a known picture
+    // archive (it would prevent reload), but always let the user remove one.
+    let setting = names.is_some_and(|n| !n.is_empty()) || style.is_some_and(|s| !s.is_empty());
+    if !matches!(t.kind, TileKind::Vector | TileKind::PmTiles | TileKind::MbTiles)
+        || (setting && matches!(t.open_guard.with(|| rustgis_render::tile_draws_pictures(t)), Ok(Some(true))))
+    {
         return Err("layers and styleLayers are for vector tiles, not picture tiles or a style document".into());
     }
     if t.kind == TileKind::Vector && !t.url.contains("{z}") && names.is_some_and(|n| !n.is_empty()) {
@@ -1366,7 +1369,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     let names = p.get("layers").map(named_layers).transpose()?;
     let style = p.get("styleLayers").map(style_layers).transpose()?;
     if names.is_some() || style.is_some() {
-        takes_style(s.map().tiles.get(i).ok_or("no tile layer at that index")?, names.as_deref())?;
+        takes_style(s.map().tiles.get(i).ok_or("no tile layer at that index")?, names.as_deref(), style.as_deref())?;
     }
     // Before the legends are prepared: a refused name must leave no login activated.
     let rename = ps(p, "rename")

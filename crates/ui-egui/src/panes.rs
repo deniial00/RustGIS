@@ -13998,6 +13998,10 @@ pub(crate) mod tests {
         let style = |h: &egui_kittest::Harness<'_, RustGisApp>| {
             serde_json::from_str::<Value>(&h.state().session.map().tiles[0].style_layers).unwrap()
         };
+        h.get_by_role_and_label(Role::SpinButton, "Width").click();
+        h.run_steps(3);
+        h.get_by_label("Lines and outlines").click();
+        h.run_steps(3);
         assert_eq!(style(&h), initial);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         h.run_steps(3);
@@ -14013,6 +14017,43 @@ pub(crate) mod tests {
         assert_eq!(fixed[0]["paint"]["line-opacity"], 1.0);
         assert_eq!(fixed[0]["paint"]["line-color"], "#000000");
         assert_eq!(fixed[0]["paint"]["line-width"], 600);
+
+        // A click can commit a typed width in the very frame the button acts.
+        // Changes combine in one edit, except Reset which discards the whole style.
+        let varying = json!([{"type":"line","source-layer":"water","paint":{"line-width":1,"line-opacity":["get","visibility"]}}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":varying})).unwrap();
+        h.run_steps(4);
+        for button in ["Use value", "Add points", "Reset archive style"] {
+            h.get_by_role_and_label(Role::SpinButton, "Width").click();
+            h.run_steps(2);
+            let all = egui::Modifiers { command: true, ctrl: true, ..egui::Modifiers::NONE };
+            h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: all });
+            h.event(egui::Event::Text("7".into()));
+            h.run_steps(2);
+            assert_eq!(style(&h), varying);
+            let pos = h.get_by_label(button).rect().center();
+            // Raw input, since Harness::event runs a separate frame per event.
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.input_mut().events.extend([egui::Event::PointerMoved(pos), click(true), click(false)]);
+            h.run_steps(3);
+            match button {
+                "Use value" => assert_eq!(style(&h)[0]["paint"], json!({"line-width":7.0,"line-opacity":1.0})),
+                "Add points" => {
+                    let both = style(&h);
+                    assert_eq!(both[0]["paint"]["line-width"], 7.0);
+                    assert_eq!(both[1]["type"], "circle");
+                }
+                _ => assert!(h.state().session.map().tiles[0].style_layers.is_empty()),
+            }
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            h.run_steps(3);
+            assert_eq!(style(&h), varying);
+        }
 
         // A text row and a tile layer can both stay selected. The last choice
         // wins, including Edit Text on a row that was already selected.
@@ -14035,6 +14076,19 @@ pub(crate) mod tests {
         h.state_mut().run("script.run", json!({"script":"map.selectTiles {\"index\":0}"})).unwrap();
         h.run_steps(4);
         assert!(h.query_by_label("Reset archive style").is_some());
+
+        // Focusing and leaving a field without typing isn't a style edit, even
+        // when the displayed percentage has fewer decimals than the stored value.
+        let precise = json!([{"type":"circle","source-layer":"water","paint":{"circle-radius":9.061728,"circle-opacity":0.29123456789}}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":precise})).unwrap();
+        h.run_steps(4);
+        for field in ["Point size", "Opacity"] {
+            h.get_by_role_and_label(Role::SpinButton, field).click();
+            h.run_steps(3);
+            h.get_by_label("Points").click();
+            h.run_steps(3);
+            assert_eq!(style(&h), precise);
+        }
 
         // Points added have no stroke colour: said, and the one shown can be set.
         let points = json!([{"id":"shape-0","type":"circle","source-layer":"water"}]);

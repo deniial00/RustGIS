@@ -14457,6 +14457,19 @@ fn a_vector_archive_refuses_resampling() {
     let url = imagery.display().to_string();
     s.run("map.addTiles", &json!({"url": url, "kind": "pmtiles", "resampling": "nearest"})).unwrap();
     assert_eq!(s.map().tiles[0].resampling, rustgis_map::raster::Resampling::Nearest);
+    let opacity = s.map().tiles[0].opacity;
+    for params in [json!({"index":0,"styleLayers":[],"opacity":0.2}), json!({"index":0,"layers":["parks"],"opacity":0.2})] {
+        let err = s.run("map.setTiles", &params).unwrap_err();
+        assert!(err.contains("picture tiles"), "{err}");
+        let tile = &s.map().tiles[0];
+        assert!(tile.layers.is_empty() && tile.style_layers.is_empty());
+        assert_eq!(tile.opacity, opacity);
+    }
+    // A style stored while metadata was pending can still be removed before reload.
+    s.map_mut().tiles[0].style_layers = "[]".into();
+    s.map_mut().tiles[0].layers.push("parks".into());
+    s.run("map.setTiles", &json!({"index":0,"layers":null,"styleLayers":null})).unwrap();
+    s.run("map.reloadTiles", &json!({"index":0})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
