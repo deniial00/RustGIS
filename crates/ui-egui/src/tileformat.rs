@@ -4,7 +4,7 @@
 use crate::RustGisApp;
 use crate::widgets::{Dragged, one_step_per_press, rgba_button};
 use egui::{Id, Ui};
-use rustgis_engine::map::Rgba;
+use rustgis_engine::map::{Rgba, TileLayer};
 use rustgis_engine::render::{rustgis_tiles, tile_source_layers, tile_spec};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15,6 +15,14 @@ use std::sync::Arc;
 struct Rules {
     key: Id,
     layers: Arc<Vec<Value>>,
+    /// Names the number boxes: kept over the pane's own edits, so the keyboard focus stays, and
+    /// new for a style that came any other way, so a drag begun on the old one isn't saved in it.
+    boxes: Id,
+}
+
+/// What a tile layer's rules are read from.
+fn rules_key(id: Id, names: &[String], tile: &TileLayer) -> Id {
+    id.with((names, &tile.layers, &tile.style_layers))
 }
 
 /// When the selected layer is a vector archive, show its source layers instead of a
@@ -25,7 +33,7 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
     let Some(tile) = map.tiles.get(i) else { return false };
     let Some(names) = tile_source_layers(tile).filter(|n| !n.is_empty()) else { return false };
     let id = Id::unique(("tile_format", map.instance_id(), i, &tile.url));
-    let key = id.with((&names, &tile.layers, &tile.style_layers));
+    let key = rules_key(id, &names, tile);
     let cache = Id::unique("tile_format_rules");
     let rules = match ui.data(|d| d.get_temp::<Rules>(cache)).filter(|r| r.key == key) {
         Some(r) => r,
@@ -34,23 +42,29 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
                 ui.label(tl!("The archive's style couldn't be read."));
                 return true;
             };
-            let rules = Rules { key, layers: Arc::new(layers) };
+            let rules = Rules { key, layers: Arc::new(layers), boxes: key };
             ui.data_mut(|d| d.insert_temp(cache, rules.clone()));
             rules
         }
     };
     ui.strong(&tile.name);
-    ui.label(tl!("Source layer"));
+    let caption = ui.label(tl!("Source layer"));
     let mut selected =
         ui.data(|d| d.get_temp::<String>(id)).filter(|n| names.contains(n)).unwrap_or_else(|| names.first().cloned().unwrap_or_default());
-    egui::ComboBox::from_id_salt(id).selected_text(&selected).width(ui.available_width()).truncate().show_ui(ui, |ui| {
-        for name in &names {
-            if ui.selectable_label(name == &selected, name).clicked() {
-                selected.clone_from(name);
-                ui.data_mut(|d| d.insert_temp(id, selected.clone()));
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(&selected)
+        .width(ui.available_width())
+        .truncate()
+        .show_ui(ui, |ui| {
+            for name in &names {
+                if ui.selectable_label(name == &selected, name).clicked() {
+                    selected.clone_from(name);
+                    ui.data_mut(|d| d.insert_temp(id, selected.clone()));
+                }
             }
-        }
-    });
+        })
+        .response
+        .labelled_by(caption.id);
     if tile.hidden_layers.contains(&selected) {
         ui.weak(tl!("Switched off in Layers"));
     }
@@ -80,7 +94,7 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
                 continue;
             }
             let row = id.with((&selected, index));
-            let mut form = Paint { row, rule, change: None, picked: None };
+            let mut form = Paint { boxes: rules.boxes.with((&selected, index)), rule, change: None, picked: None };
             egui::Grid::new(row).num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| form.fields(ui, kind));
             if let Some((property, value)) = form.change {
                 let mut layers = rules.layers.as_ref().clone();
@@ -114,7 +128,14 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
         }
         let mut params = json!({"index": i});
         params["styleLayers"] = edited.map_or(Value::Null, Value::Array);
-        let _ = app.run("map.setTiles", params);
+        // A refusal (a style past the size a project keeps) is said by the command.
+        let ran = app.run("map.setTiles", params).is_ok();
+        if let (true, false, Some(tile)) = (ran, reset, app.session.map().tiles.get(i))
+            && let Ok(layers) = serde_json::from_str(&tile.style_layers)
+        {
+            let rules = Rules { key: rules_key(id, &names, tile), layers: Arc::new(layers), boxes: rules.boxes };
+            ui.data_mut(|d| d.insert_temp(cache, rules));
+        }
     }
     true
 }
@@ -122,7 +143,7 @@ pub(super) fn show(app: &mut RustGisApp, ui: &mut Ui) -> bool {
 /// Only a settled edit replaces a property. A data-driven value has no single colour
 /// or number to display: mark it rather than implying the fallback is its current value.
 struct Paint<'a> {
-    row: Id,
+    boxes: Id,
     rule: &'a Value,
     change: Option<(&'static str, Value)>,
     picked: Option<egui::Response>,
@@ -170,7 +191,7 @@ impl Paint<'_> {
             }
             if let Some(c) = color {
                 ui.weak(c.hex());
-            } else if value.is_some() || key == "fill-outline-color" {
+            } else if value.is_some() || matches!(key, "fill-outline-color" | "circle-stroke-color") {
                 ui.weak(if value.is_some() { tl!("Varies") } else { tl!("None") });
                 if use_fixed(ui) {
                     self.change = Some((key, json!(shown.hex())));
@@ -188,31 +209,34 @@ impl Paint<'_> {
         let value = self.rule.get("paint").and_then(|p| p.get(key));
         let mut number = value.and_then(Value::as_f64).unwrap_or(default) * scale;
         let caption = ui.label(label);
-        ui.horizontal(|ui| {
-            let saved = number;
-            let drag = Dragged::lend(ui, self.row.with(key), &mut number);
-            let suffix = if key.ends_with("-opacity") { "%" } else { " px" };
-            let response = ui
-                .add(
-                    egui::DragValue::new(&mut number)
-                        .update_while_editing(false)
-                        .speed(0.25)
-                        .range(0.0..=max)
-                        .clamp_existing_to_range(false)
-                        .suffix(suffix),
-                )
-                .labelled_by(caption.id);
-            response.widget_info(|| egui::WidgetInfo { label: Some(label.to_string()), ..egui::WidgetInfo::drag_value(true, number) });
-            let changed = drag.settled(ui, &response, &mut number) && number != saved;
-            let replace = if value.is_some_and(|v| !v.is_number()) {
-                ui.weak(tl!("Varies"));
-                use_fixed(ui)
-            } else {
-                false
-            };
-            if changed || replace {
-                self.change = Some((key, json!(number / scale)));
-            }
+        let boxed = self.boxes.with(key);
+        ui.push_id(boxed, |ui| {
+            ui.horizontal(|ui| {
+                let saved = number;
+                let drag = Dragged::lend(ui, boxed, &mut number);
+                let suffix = if key.ends_with("-opacity") { "%" } else { " px" };
+                let response = ui
+                    .add(
+                        egui::DragValue::new(&mut number)
+                            .update_while_editing(false)
+                            .speed(0.25)
+                            .range(0.0..=max)
+                            .clamp_existing_to_range(false)
+                            .suffix(suffix),
+                    )
+                    .labelled_by(caption.id);
+                response.widget_info(|| egui::WidgetInfo { label: Some(label.to_string()), ..egui::WidgetInfo::drag_value(true, number) });
+                let changed = drag.settled(ui, &response, &mut number) && number != saved;
+                let replace = if value.is_some_and(|v| !v.is_number()) {
+                    ui.weak(tl!("Varies"));
+                    use_fixed(ui)
+                } else {
+                    false
+                };
+                if changed || replace {
+                    self.change = Some((key, json!(number / scale)));
+                }
+            });
         });
         ui.end_row();
     }

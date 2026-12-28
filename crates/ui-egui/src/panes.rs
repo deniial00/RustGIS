@@ -14028,6 +14028,65 @@ pub(crate) mod tests {
         crate::graphicformat::edit(h.state_mut(), layer, row).unwrap();
         h.run_steps(4);
         assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
+        // Picked by a script's step instead of the active layer, the archive is shown too.
+        h.state_mut().run("layer.select", json!({"layer":"Cities"})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Bold").is_some());
+        h.state_mut().run("script.run", json!({"script":"map.selectTiles {\"index\":0}"})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label("Reset archive style").is_some());
+
+        // Points added have no stroke colour: said, and the one shown can be set.
+        let points = json!([{"id":"shape-0","type":"circle","source-layer":"water"}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":points})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label("None").is_some());
+        h.get_by_label("Use value").click();
+        h.run_steps(3);
+        assert_eq!(style(&h)[0]["paint"], json!({"circle-stroke-color":"#000000"}));
+
+        // The pane's own edit keeps the box it was made in; a drag held as another style comes
+        // in isn't saved in that style.
+        let boxed = |h: &egui_kittest::Harness<'_, RustGisApp>, name: &str| {
+            h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().locate()
+        };
+        let line = |id: &str| json!([{"id":id,"type":"line","source-layer":"water","paint":{"line-width":1}}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":line("a")})).unwrap();
+        h.run_steps(4);
+        let before = boxed(&h, "Width");
+        let drag = |h: &mut egui_kittest::Harness<'_, RustGisApp>, pressed: bool, at: egui::Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run_steps(2);
+        };
+        let at = h.get_by_role_and_label(Role::SpinButton, "Width").rect().center();
+        drag(&mut h, true, at);
+        h.event(egui::Event::PointerMoved(at + vec2(40.0, 0.0)));
+        h.run_steps(2);
+        drag(&mut h, false, at + vec2(40.0, 0.0));
+        assert!(style(&h)[0]["paint"]["line-width"].as_f64().unwrap() > 1.0, "{}", style(&h));
+        assert_eq!(boxed(&h, "Width"), before);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":line("a")})).unwrap();
+        h.run_steps(4);
+        drag(&mut h, true, at);
+        h.event(egui::Event::PointerMoved(at + vec2(40.0, 0.0)));
+        h.run_steps(2);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":line("b")})).unwrap();
+        h.run_steps(2);
+        h.event(egui::Event::PointerMoved(at + vec2(44.0, 0.0)));
+        h.run_steps(2);
+        drag(&mut h, false, at + vec2(44.0, 0.0));
+        assert_eq!(style(&h), line("b"));
+
+        // An edit past the size a project keeps is refused, and said.
+        let big = json!([line("a")[0], {"id":"x".repeat(65_430),"type":"symbol"}]);
+        h.state_mut().run("map.setTiles", json!({"index":0,"styleLayers":big})).unwrap();
+        h.run_steps(4);
+        let mark = h.state().session.notice_mark();
+        h.get_by_label("Add fill").click();
+        h.run_steps(3);
+        assert_eq!(style(&h), big);
+        assert!(h.state().session.notices_since(mark).iter().any(|n| n.error && n.text.contains("64 KB")));
         let _ = std::fs::remove_dir_all(dir);
     }
 

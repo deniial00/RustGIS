@@ -30,6 +30,8 @@ pub struct GraphicFormat {
     /// Picking a tile layer does not clear a graphic's row selection. When both
     /// exist, remember which was picked last, without changing either selection.
     tile_over_text: bool,
+    /// The tile layer picked as last seen (its map and address), to notice one a script picked.
+    tile: Option<(u64, String)>,
     /// The text being typed: its graphic, the project it is for (`Session::opened`), and the text.
     draft: Option<(Key, u64, String)>,
     refused: Option<RefusedText>,
@@ -58,6 +60,18 @@ fn key(app: &RustGisApp, (layer, row): (u32, usize)) -> Key {
 pub(crate) fn picked_tile(app: &mut RustGisApp) {
     app.graphic_format.formatted = selected(app).map(|s| key(app, s));
     app.graphic_format.tile_over_text = true;
+    note_tile(app);
+}
+
+/// Notes the picked tile layer: whether it is another than the last one noted.
+fn note_tile(app: &mut RustGisApp) -> bool {
+    let map = app.session.map();
+    let now = app.session.selected_tile().and_then(|i| map.tiles.get(i)).map(|t| (map.instance_id(), t.url.as_str()));
+    if now == app.graphic_format.tile.as_ref().map(|(map, url)| (*map, url.as_str())) {
+        return false;
+    }
+    app.graphic_format.tile = now.map(|(map, url)| (map, url.to_string()));
+    app.graphic_format.tile.is_some()
 }
 
 pub(crate) fn open_text(app: &mut RustGisApp) {
@@ -68,6 +82,10 @@ pub(crate) fn open_text(app: &mut RustGisApp) {
 /// Opens the Format pane when another text is selected on the map (run each frame the map shows).
 pub(crate) fn follow(app: &mut RustGisApp, ctx: &egui::Context) {
     let now = selected(app).map(|s| key(app, s));
+    // Picked by a step of a script, which `RustGisApp::run` doesn't see as a pick.
+    if note_tile(app) {
+        app.graphic_format.tile_over_text = true;
+    }
     if now != app.graphic_format.formatted {
         app.graphic_format.formatted = now;
         if now.is_some() {
