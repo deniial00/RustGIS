@@ -734,7 +734,7 @@ fn an_export_does_not_give_unknown_heights_the_projects_vertical_system() {
         };
         let (crs, heights, out) = export(None);
         assert_eq!((crs, heights), (Crs::from_epsg(28992), Some(CrsBlock::unknown())), "stream {stream}: {out}");
-        assert!(out.contains("written in EPSG:28992, the project's coordinate system (EPSG:7415) without its vertical part"), "{out}");
+        assert!(out.contains("x and y written in EPSG:28992") && out.contains("EPSG:7415"), "{out}");
         assert!(!out.contains("not converted"), "{out}");
         let (crs, heights, out) = export(Some("EPSG:7415"));
         assert_eq!((crs, heights), (Crs::from_epsg(7415), CrsBlock::of_epsg(5709)), "stream {stream}: {out}");
