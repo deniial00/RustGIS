@@ -201,6 +201,7 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         // Every band in one file, from a raster of several bands that isn't a colour one.
         ("share.exportRaster", json!({"layer": "bands", "path": out("bands.tif"), "band": "all"})),
         ("share.exportMap", json!({"path": out("map.png"), "width": 64, "height": 48})),
+        ("share.exportMap", json!({"path": out("map.pdf"), "width": 64, "height": 48})),
         ("map.exportOrbit", json!({"path": out("orbit.zip"), "frames": 3, "width": 64, "height": 64, "dpi": 48})),
         ("map.exportBlock", json!({"path": out("block.glb"), "texture": 256})),
         ("map.extractTiles", json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":out("east.pmtiles")})),
@@ -585,6 +586,25 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         "raster.georeference",
         &json!({"layer": dem, "transform": "affine", "name": "warped_file", "path": out("warped.tif"), "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
     );
+    // The same file as a plain GeoTIFF, and a fitted scan's layer made and its file written in one job (#6172).
+    read(
+        &s,
+        "raster.georeference",
+        &json!({"layer": dem, "transform": "affine", "name": "plain_file", "cog": false, "path": out("plain.tif"), "points": [[0, 0, 10.0, 45.0], [10, 0, 10.01, 45.0], [0, 10, 10.0, 44.99], [10, 10, 10.01, 44.99]]}),
+    );
+    {
+        let mut fitted = Session::new(s.project.clone());
+        super::move_scan::add_scan(&mut fitted, 1);
+        let points = json!([[0, 0, 10, 22], [40, 0, 14, 22], [0, 20, 10, 20], [40, 20, 14, 20]]);
+        fitted
+            .run("raster.georeference", &json!({"layer": "portrait", "transform": "affine", "points": points, "keepSource": true}))
+            .unwrap();
+        read(
+            &fitted,
+            "raster.georeference",
+            &json!({"layer": "portrait", "transform": "affine", "name": "saved", "path": out("saved.tif"), "points": points}),
+        );
+    }
     // Turning a scan makes new pixels from its file on a thread, a Cancel reaching its rows and leaving the scan as it was.
     {
         let mut scanned = Session::new(s.project.clone());
@@ -789,6 +809,30 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     // Automatic size bounds scan the numeric field on that queue too.
     s.run("layer.symbology", &json!({"layer": "Cities", "type": "unique", "field": "name"})).unwrap();
     read(&s, "layer.sizeBy", &json!({"layer": "Cities", "field": "pop_max"}));
+    // A Zarr variable summarised over its dates, a slice at a time (#2008).
+    {
+        let _cache = super::zarr_cache_lock();
+        let (dir, path) = super::zarr_store_over_time("cancel-reduce");
+        read(&s, "zarr.reduce", &json!({"path": path, "variable": "t", "stat": "mean"}));
+        // And any data cube's summary and trend: a store's, and layers', a date each.
+        read(&s, "cube.reduce", &json!({"path": path, "variable": "t", "stat": "mean"}));
+        // A variable added: a slice of it, or one that follows the time slider.
+        read(&s, "layer.addZarr", &json!({"path": path, "variable": "t"}));
+        read(&s, "layer.addZarr", &json!({"path": path, "variable": "t", "time": true}));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // A STAC collection's cube: its search, its sample and its files' first headers.
+    {
+        let (files, _) = super::serve_ranges(rustgis_data::raster::cog::example(512, 256));
+        read(&s, "stac.addCube", &super::small_stac_cube(&files, ".tif"));
+    }
+    let stack = json!([dem, "dem_later", dem, "dem_later"]);
+    let dates = json!(["2020-01-01", "2021-01-01", "2022-01-01", "2023-01-01"]);
+    read(&s, "cube.reduce", &json!({"layers": stack, "dates": dates, "stat": "first", "order": "-date"}));
+    read(&s, "cube.trend", &json!({"layers": stack, "dates": dates}));
+    // Every layer's geometry projected, looking at Cancel between layers (#2008).
+    read(&s, "cache.fill", &Value::Null);
+    read(&s, "cache.auto", &json!({"on": true}));
     // Selecting by radius measures the drawn features of every selectable layer on that queue too.
     read(&s, "select.byRadius", &json!({"lon": 10.0, "lat": 45.0, "radius": 100_000}));
     // Attribute selection and filtered Select All / Switch Selection evaluate queries and display
@@ -1106,7 +1150,11 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
     let exempt = [
         (
             "layer.addDatabase",
-            "it reads a PostGIS server, which CI doesn't run, or converts a DuckDB file, which this sweep's fixtures don't hold (making one needs the duckdb program); both look at Cancel between tables (postgis_live tests in rustgis-engine, convert_file_tables)",
+            "it reads a PostGIS, MySQL or SQL Server database, which CI doesn't run, or converts a DuckDB file, which this sweep's fixtures don't hold (making one needs the duckdb program); both look at Cancel between tables (postgis_live tests in rustgis-engine, convert_file_tables)",
+        ),
+        (
+            "cube.open",
+            "it reads what stac.addCube or layer.addZarr reads, which are run here, for an entry of the catalogue, whose stores are on the internet; with a local entry, a_catalogue_cube_and_its_licence_stop_at_each_look_at_cancel stops it at each look, between a cube and its licence too",
         ),
         (
             "ee.add",
@@ -1120,6 +1168,10 @@ pub(super) fn long_commands(boundaries: bool, shard: usize, shards: usize) {
         (
             "ee.signIn",
             "only with serviceAccountKey does it read ahead: one key file of at most 64 KiB and one token request to Google, which has no Cancel check inside it and is bounded by its timeout; the sweep's cases would need a service account's key and a mock token endpoint, which its shared fixtures don't hold (cmd::ee and ee_auth tests cover it)",
+        ),
+        (
+            "plugin.prepare",
+            "it downloads uv, a Python and packages from the network; it looks at Cancel between pieces of uv's download, while it waits for another preparation and while uv runs, and only waiting for a server's answer has no check inside it, bounded by its timeout (rustgis-plugins' pyenv tests cover the waits)",
         ),
     ];
     let covered = covered.into_inner();
