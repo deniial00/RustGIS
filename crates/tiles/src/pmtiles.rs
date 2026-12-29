@@ -2495,6 +2495,7 @@ pub(crate) mod tests {
         assert!(get(&format!("pmtiles:1/0/0@{file}")).unwrap_err().contains("directory"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn extract_reads_compressed_leaves_and_preserves_only_the_requested_tiles() {
         let _turn = crate::cache::turn();
