@@ -53,12 +53,19 @@ pub fn check(info: &Info) -> Result<(), &'static str> {
         return Err("a Protomaps basemap needs a vector PMTiles archive, not picture tiles");
     }
     let names = info.vector_layers();
+    // Water, landuse and landcover are shared with other schemas. Their
+    // presence alone does not outweigh incompatible roads, buildings or labels.
+    if names.iter().any(|n| {
+        matches!(n.as_str(), "transportation" | "transportation_name" | "building" | "place" | "boundary" | "streets" | "place_labels")
+    }) {
+        return Err("this archive uses a different basemap schema than Protomaps (use Automatic instead)");
+    }
     if !names.is_empty()
         && !names
             .iter()
             .any(|n| matches!(n.as_str(), "earth" | "landcover" | "landuse" | "water" | "buildings" | "roads" | "boundaries" | "places"))
     {
-        return Err("no Protomaps basemap source layers in this archive; use Automatic instead");
+        return Err("no Protomaps basemap source layers in this archive (use Automatic instead)");
     }
     Ok(())
 }

@@ -402,7 +402,8 @@ fn resolve_anew(spec: &Spec, key: String, epoch: u64) -> Resolve {
             },
             Kind::PmTiles => match pmtiles::info(&spec.url) {
                 Ok(Some(info)) => {
-                    if let Err(reason) = crate::protomaps::check(&info)
+                    if !spec.style_layers.is_empty()
+                        && let Err(reason) = crate::protomaps::check(&info)
                         && crate::protomaps::requested(&spec.style_layers)
                     {
                         return Resolve::Failed(reason.into());
@@ -1865,9 +1866,13 @@ mod tests {
     #[test]
     fn protomaps_reports_incompatible_headers_even_when_they_arrive_after_add() {
         let _turn = cache::turn();
-        for code in [1, 2] {
-            let path = std::env::temp_dir().join(format!("rustgis-flavour-{code}-{}.pmtiles", std::process::id()));
-            let archive = pmtiles::tests::archive(&[(0, 0, 0, vec![1])], code, false, r#"{"vector_layers":[{"id":"tracts"}]}"#);
+        for (case, code, metadata) in [
+            ("other", 1, r#"{"vector_layers":[{"id":"tracts"}]}"#),
+            ("picture", 2, "{}"),
+            ("openmaptiles", 1, r#"{"vector_layers":[{"id":"water"},{"id":"landuse"},{"id":"transportation"},{"id":"place"}]}"#),
+        ] {
+            let path = std::env::temp_dir().join(format!("rustgis-flavour-{case}-{}.pmtiles", std::process::id()));
+            let archive = pmtiles::tests::archive(&[(0, 0, 0, vec![1])], code, false, metadata);
             std::fs::write(&path, archive).unwrap();
             let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
             layer.style_layers = crate::protomaps::layers("dark").unwrap().to_string();

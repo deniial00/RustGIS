@@ -466,14 +466,26 @@ pub(crate) fn add_with_metadata_wait(s: &mut Session, p: &Value, metadata_wait: 
         return Err("view is read from a MapLibre style's root properties; this is no style".into());
     }
     let url = t.url.clone();
-    // Check a local flavour before `replace` can remove a working basemap. Slow
-    // and remote headers are checked by the resolver once they arrive.
-    #[cfg(not(target_arch = "wasm32"))]
-    if flavour.is_some()
-        && rustgis_render::rustgis_tiles::pmtiles::is_local(&url)
-        && let Ok(info) = rustgis_render::rustgis_tiles::pmtiles::info_blocking(&url, metadata_wait)
-    {
-        rustgis_render::rustgis_tiles::protomaps::check(&info)?;
+    if flavour.is_some() {
+        use rustgis_render::rustgis_tiles::{pmtiles, protomaps};
+        // Use Add's single bounded header wait for local files. Never start a
+        // network read here; the resolver checks late headers as they arrive.
+        let header = || {
+            #[cfg(not(target_arch = "wasm32"))]
+            if pmtiles::is_local(&url) {
+                return pmtiles::info_blocking(&url, metadata_wait).map(Some);
+            }
+            let anonymous = s.web_logins.is_anonymous() || crate::cmd::asks_anonymous(p);
+            pmtiles::loaded_info(&crate::service_logins::fetch_url(anonymous, &url))
+        };
+        match t.open_guard.with(header) {
+            Ok(Some(info)) => protomaps::check(&info)?,
+            Ok(None) if replace && s.map().tiles.iter().any(|t| !t.overlay) => {
+                return Err("add the Protomaps archive without replace first; its header has not been read yet".into());
+            }
+            Ok(None) => {}
+            Err(e) => return Err(crate::sources::message_with_address(&url, &e)),
+        }
     }
     // Web tiles are places on the globe, which a local engineering drawing's map has none of
     // (#1971): they go to a map of their own, said.
@@ -1576,6 +1588,43 @@ mod tests {
             assert!(s.run("map.addTiles", &bad).is_err(), "{bad}");
             assert_eq!(s.map().tiles[0].style_layers, light);
         }
+    }
+
+    #[test]
+    fn protomaps_checks_the_archive_before_replacing_a_working_basemap() {
+        use rustgis_render::rustgis_tiles::pmtiles;
+        let mut s = Session::new(Project::default());
+        let original = "https://example.org/{z}/{x}/{y}.png";
+        s.run("map.addTiles", &json!({"url":original})).unwrap();
+        let add = |s: &mut Session, url: &str| s.run("map.addTiles", &json!({"url":url,"replace":true,"flavour":"white"}));
+        assert!(add(&mut s, "https://unread.invalid/world.pmtiles").unwrap_err().contains("without replace"));
+        let dir = std::env::temp_dir().join(format!("rustgis-basemap-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = |name: &str| dir.join(format!("{name}.pmtiles")).display().to_string();
+        let file = |name: &str, metadata| {
+            let archive = pmtiles::NewArchive {
+                tile_type: pmtiles::TileType::Mvt,
+                gzipped_tiles: false,
+                bounds: [-180.0, -85.0, 180.0, 85.0],
+                metadata,
+            };
+            let url = path(name);
+            std::fs::write(&url, pmtiles::write(vec![(0, 0, 0, vec![1])], &archive).unwrap()).unwrap();
+            url
+        };
+        let other = file(
+            "openmaptiles",
+            json!({"vector_layers":[{"id":"water"},{"id":"landcover"},{"id":"landuse"},
+            {"id":"transportation"},{"id":"building"},{"id":"place"},{"id":"boundary"}]}),
+        );
+        assert!(add(&mut s, &other).unwrap_err().contains("use Automatic"));
+        assert!(add(&mut s, &path("missing")).is_err());
+        assert_eq!(s.map().tiles.len(), 1);
+        assert_eq!(s.map().tiles[0].url, original);
+        let unlisted = file("unlisted", json!({}));
+        add(&mut s, &unlisted).unwrap();
+        assert_eq!(s.map().tiles[0].url, unlisted);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
