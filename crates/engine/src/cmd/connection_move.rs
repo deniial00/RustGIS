@@ -78,6 +78,13 @@ pub fn token_offer(url: &str) -> Option<TokenOffer> {
                     || decoded.contains(['\u{fffd}', '{', '}'])
                     || decoded.trim() != decoded
                     || (decoded.starts_with("eyJ") && decoded.split('.').count() >= 3)
+                    // A CDN edge token can carry its own expiry, path and signature
+                    // inside one query parameter, including encoded separators.
+                    || decoded.split('~').any(|field| {
+                        field.split_once('=').is_some_and(|(key, _)| {
+                            key.eq_ignore_ascii_case("exp") || key.eq_ignore_ascii_case("acl") || key.eq_ignore_ascii_case("hmac")
+                        })
+                    })
                 {
                     return None;
                 }

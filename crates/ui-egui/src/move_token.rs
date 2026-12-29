@@ -13,6 +13,15 @@ pub(crate) struct Choice {
     insecure: bool,
 }
 
+pub(crate) fn address_id(app: &RustGisApp) -> egui::Id {
+    egui::Id::unique(("layer_address", app.dialogs.open))
+}
+
+pub(crate) fn address_box(app: &mut RustGisApp) -> egui::TextEdit<'_> {
+    let id = address_id(app);
+    egui::TextEdit::singleline(&mut app.dialogs.text).id(id)
+}
+
 /// Editing the address withdraws every consent, even for a different key at the same origin.
 pub(crate) fn offer(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let s = &app.session;
@@ -79,7 +88,7 @@ pub(crate) fn offer(app: &mut RustGisApp, ui: &mut egui::Ui) {
 /// Called after local field validation and before any add, probe or download. The connection
 /// command validates the input again. On a refusal the original address remains editable; on
 /// success even a retry after a failed download has only the clean address and connection id.
-pub(crate) fn prepare(app: &mut RustGisApp, params: &mut Value) -> Result<(), String> {
+pub(crate) fn prepare(app: &mut RustGisApp, ctx: &egui::Context, params: &mut Value) -> Result<(), String> {
     let choice = &app.dialogs.move_token;
     if !choice.enabled {
         // Retry after a successful move and failed add: keep that explicit choice, even
@@ -110,6 +119,13 @@ pub(crate) fn prepare(app: &mut RustGisApp, params: &mut Value) -> Result<(), St
     crate::connectiontree::refresh(app, Some(&id));
     app.dialogs.move_token = Choice::default();
     app.dialogs.text.clone_from(&offer.address);
+    // TextEdit remembers typed addresses even across reopenings. Once the login has
+    // moved, Undo must not put it back, even if the subsequent layer add fails.
+    let editor = address_id(app);
+    if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, editor) {
+        state.clear_undoer();
+        state.store(ctx, editor);
+    }
     app.dialogs.connection = Some(id.clone());
     params["url"] = Value::String(offer.address);
     params["connection"] = Value::String(id);
