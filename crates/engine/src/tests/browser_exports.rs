@@ -170,6 +170,17 @@ fn pmtiles_extract_refuses_invalid_or_incomplete_requests_without_replacing_a_fi
         args[key] = bad;
         assert!(s.run("map.extractTiles", &args).is_err(), "{args}");
     }
+    // The archive another layer of the map draws from.
+    let open = files.path().join("open.pmtiles");
+    std::fs::write(&open, super::extract_fixture()).unwrap();
+    s.run("map.addTiles", &json!({"id":"local","name":"Local","url":open})).unwrap();
+    let mut args = p.clone();
+    args["index"] = json!(null);
+    args["name"] = json!("Atlas");
+    args["path"] = json!(open);
+    let error = s.run("map.extractTiles", &args).unwrap_err();
+    assert!(error.contains("the archive of tile layer 'Local'"), "{error}");
+    assert_eq!(std::fs::read(&open).unwrap(), super::extract_fixture());
     assert_eq!(sent.load(Ordering::Relaxed), 0);
     let mut data = super::extract_fixture();
     data.pop();

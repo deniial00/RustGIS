@@ -85,12 +85,18 @@ pub struct Info {
     epoch: u64,
     /// The HTTP response containing the header and root directory.
     validators: Arc<Validators>,
+    /// Whether the metadata came with the header's validators. Drawing goes on without it; an
+    /// extract doesn't.
+    metadata_matches: bool,
 }
 
 impl Info {
-    fn checked_range(&self, (bytes, validators): (Vec<u8>, Validators)) -> Result<Vec<u8>, String> {
-        if !self.validators.same_file(&validators) {
-            return Err("the remote PMTiles archive changed; reload the layer and try again".into());
+    /// The bytes of a range, refused for an extract (`strict`) when its validators aren't the
+    /// header's. Drawing takes them: servers whose ETag or Last-Modified varies between answers
+    /// would leave the map blank.
+    fn checked_range(&self, strict: bool, (bytes, validators): (Vec<u8>, Validators)) -> Result<Vec<u8>, String> {
+        if strict && !self.validators.same_file(&validators) {
+            return Err(ARCHIVE_CHANGED.into());
         }
         Ok(bytes)
     }
@@ -600,9 +606,13 @@ enum Leaf {
     Loading(Vec<Box<dyn FnOnce(Result<Arc<Vec<Entry>>, String>) + Send>>),
 }
 
-/// A pending leaf can outlive its header. Share only the same file version
-/// and exact span, even when two directory entries point at the same offset.
-type LeafKey = (String, u64, u64, Arc<Validators>);
+/// A leaf's archive and exact span, as two directory entries can point at the same offset, with
+/// the header's validators when an extract checked them. An extract never takes a leaf that
+/// drawing read unchecked.
+type LeafKey = (String, u64, u64, Option<Arc<Validators>>);
+
+/// Why an extract stops on a range whose validators aren't the header's.
+const ARCHIVE_CHANGED: &str = "the remote PMTiles archive changed, or its server identifies it differently from one answer to the next. Reload the layer and try again";
 
 fn leaves() -> &'static Mutex<HashMap<LeafKey, Leaf>> {
     static L: std::sync::LazyLock<Mutex<HashMap<LeafKey, Leaf>>> = std::sync::LazyLock::new(Mutex::default);
@@ -821,8 +831,12 @@ fn load(archive: String, epoch: u64) {
                         meta_at,
                         meta_len,
                         Box::new(move |m| {
-                            let result =
-                                m.and_then(|r| info.checked_range(r)).and_then(|m| metadata(&mut info, m, meta_len)).map(|()| info);
+                            let result = m
+                                .and_then(|(m, validators)| {
+                                    info.metadata_matches = info.validators.same_file(&validators);
+                                    metadata(&mut info, m, meta_len)
+                                })
+                                .map(|()| info);
                             finish(&a2, result, epoch, asked_at);
                         }),
                     );
@@ -925,14 +939,15 @@ pub(crate) fn fetch(url: &str, done: Done) {
                 }
                 let id = tile_id(z, x, y);
                 let root = info.root.clone();
-                find(a, info, id, root, 0, done);
+                find(a, info, id, root, 0, false, done);
             }
         }),
     );
 }
 
-/// Looks `id` up in a directory, reading leaf directories as needed, then reads the tile.
-fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: usize, done: Done) {
+/// Looks `id` up in a directory, reading leaf directories as needed, then reads the tile. An
+/// extract (`strict`) takes only ranges with the header's validators ([`Info::checked_range`]).
+fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: usize, strict: bool, done: Done) {
     if let Err(e) = crate::cache::check_still(&crate::cache::current_still()) {
         done(Err(e));
         return;
@@ -965,7 +980,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
             at,
             e.length,
             Box::new(move |b| {
-                done(b.and_then(|r| info.checked_range(r)).and_then(|b| {
+                done(b.and_then(|r| info.checked_range(strict, r)).and_then(|b| {
                     if b.len() as u64 != e.length {
                         return Err("incomplete PMTiles tile range".into());
                     }
@@ -985,12 +1000,12 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         done(Err("a leaf directory outside the archive".into()));
         return;
     };
-    let key = (archive.clone(), at, e.length, info.validators.clone());
+    let key = (archive.clone(), at, e.length, strict.then(|| info.validators.clone()));
     // Continues the lookup once the leaf is there.
     let next: Box<dyn FnOnce(Result<Arc<Vec<Entry>>, String>) + Send> = {
         let (archive, info) = (archive.clone(), info.clone());
         Box::new(move |leaf| match leaf {
-            Ok(leaf) => find(archive, info, id, leaf, depth + 1, done),
+            Ok(leaf) => find(archive, info, id, leaf, depth + 1, strict, done),
             Err(e) => done(Err(e)),
         })
     };
@@ -1036,7 +1051,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         e.length,
         Box::new(move |b| {
             let leaf = b
-                .and_then(|r| info.checked_range(r))
+                .and_then(|r| info.checked_range(strict, r))
                 .and_then(|b| info.internal.decode_leaf(b, e.length))
                 .and_then(|b| parse_dir(&b))
                 .map(Arc::new);
@@ -1390,6 +1405,7 @@ fn parse_head_detail(b: &[u8]) -> Result<(Info, u64, u64, u64), String> {
         tile,
         epoch: 0,
         validators: Arc::default(),
+        metadata_matches: true,
     };
     if meta_len > MAX_BYTES as u64 || meta_at.checked_add(meta_len).is_none() {
         return Err("PMTiles metadata is too large or has an invalid range".into());
@@ -1717,7 +1733,7 @@ pub(crate) mod tests {
         let epoch = crate::cache::archive_epoch(source);
         let bytes = archive(&[(0, 0, 0, vec![1])], 1, true, "{}");
         let (info, _, _) = parse_head(&bytes).unwrap();
-        let key: LeafKey = (source.to_string(), HEAD, 1, Arc::default());
+        let key: LeafKey = (source.to_string(), HEAD, 1, None);
         SIGN_OUT_AT_LOCK.set(true);
         finish(source, Ok(info), epoch, crate::mbtiles::epoch());
         assert!(!archives().lock().unwrap().contains_key(source), "the header was kept");
@@ -1751,7 +1767,7 @@ pub(crate) mod tests {
     /// Leaves are kept within a count and a size, the one just read and those on their way always.
     #[test]
     fn leaves_are_kept_within_their_count_and_memory() {
-        let key = |i: usize| -> LeafKey { ("a".to_string(), i as u64, 1, Arc::default()) };
+        let key = |i: usize| -> LeafKey { ("a".to_string(), i as u64, 1, None) };
         let leaf = |entries: usize| Leaf::Ready(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }; entries]));
         let bytes = 20 * std::mem::size_of::<Entry>();
         let mut all: HashMap<_, _> = (0..5).map(|i| (key(i), leaf(10))).collect();
@@ -1780,7 +1796,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(source.into(), State::Loading(vec![Box::new(move |result| tx.send(result.map(|info| info.attribution())).unwrap())]));
-        let key: LeafKey = (source.to_string(), HEAD, 1, Arc::default());
+        let key: LeafKey = (source.to_string(), HEAD, 1, None);
         let (leaf_tx, leaf_rx) = std::sync::mpsc::channel();
         leaves()
             .lock()
@@ -2433,9 +2449,10 @@ pub(crate) mod tests {
                     origin: crate::address::Origin::named(source).narrow_reach(ceiling),
                 }));
             });
-            if change != "metadata" {
-                info_blocking(&url, Duration::from_secs(5)).unwrap();
-            }
+            // Drawing takes every range, whatever its validators, and leaves its header and leaf
+            // cached: the extract still refuses the one that changed.
+            let drawn = get(&format!("pmtiles:1/1/0@{url}")).unwrap();
+            assert_eq!(drawn, if change == "tile" { [9; 3] } else { [1, 2, 3] }, "{change}");
             let got = Extract::new(url, [0., 0., 1., 1.], 0, 1, 4096).unwrap().run();
             if change == "stable" {
                 let got = got.unwrap();
@@ -2698,6 +2715,7 @@ pub(crate) mod tests {
             tile: Compression::None,
             epoch: 0,
             validators: Arc::default(),
+            metadata_matches: true,
         });
         archives().lock().unwrap().insert(url.into(), State::Ready(Arc::clone(&ready)));
         match peek_info(url) {

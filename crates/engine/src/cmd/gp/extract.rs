@@ -36,6 +36,8 @@ fn prepare(s: &Session, p: &Value) -> Result<(String, Job), String> {
         }
     } else {
         pmtiles::check_local(path)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        super::refuse_own_source(s, std::path::Path::new(path))?;
     }
     let zoom = |key| tiles::zoom_level(p, key)?.ok_or_else(|| format!("give {key} as a whole zoom level 0–24"));
     let bounds = <[f64; 4] as serde::Deserialize>::deserialize(p.get("bounds").unwrap_or(&Value::Null))

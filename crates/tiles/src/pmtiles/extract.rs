@@ -127,7 +127,7 @@ impl Extract {
                 let done = Box::new(move |r: Result<Vec<u8>, String>| {
                     let _ = send.send(r.map(Reply::Tile));
                 });
-                super::find(self.archive.clone(), info.clone(), tile_id(t.z, t.x, t.y), info.root.clone(), 0, done);
+                super::find(self.archive.clone(), info.clone(), tile_id(t.z, t.x, t.y), info.root.clone(), 0, true, done);
             } else {
                 super::with_info(
                     &self.archive,
@@ -212,6 +212,9 @@ impl Extract {
                 Reply::Header(info) => {
                     if info.epoch != self.epoch {
                         return Err("the PMTiles source changed during extraction".into());
+                    }
+                    if !info.metadata_matches {
+                        return Err(super::ARCHIVE_CHANGED.into());
                     }
                     if matches!(info.tile_type, TileType::Unknown | TileType::Avif) {
                         return Err("extract requires vector, PNG, JPEG or WebP tiles".into());
