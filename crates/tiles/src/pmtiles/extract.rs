@@ -135,7 +135,7 @@ impl Extract {
                 );
             }
         });
-        (Instant::now(), receive)
+        (Instant::now() + crate::cache::LONG_READ, receive)
     }
 
     /// Run on the export worker, waking regularly to check Cancel.
@@ -169,7 +169,7 @@ impl Extract {
             if self.drops != 0 && self.waiting.is_none() {
                 self.check_source()?;
             }
-            let (since, rx) = self.waiting.take().unwrap_or_else(|| self.request(id));
+            let (deadline, rx) = self.waiting.take().unwrap_or_else(|| self.request(id));
             let reply = if wait {
                 match rx.recv_timeout(Duration::from_millis(40)) {
                     Ok(r) => Some(r),
@@ -186,10 +186,10 @@ impl Extract {
             let Some(reply) = reply else {
                 // A background tab may wake long after the answer arrived. Only
                 // time out a still-pending read, allowing even the large-range transport.
-                if since.elapsed() >= crate::cache::LONG_READ {
+                if Instant::now() >= deadline {
                     return Err("timed out waiting for a PMTiles byte range".into());
                 }
-                self.waiting = Some((since, rx));
+                self.waiting = Some((deadline, rx));
                 return Ok(None);
             };
             if matches!(&reply, Err(e) if e == crate::cache::DROPPED) {
@@ -233,7 +233,11 @@ impl Extract {
     }
 
     fn check_source(&self) -> Result<(), String> {
-        if crate::cache::archive_epoch(&self.archive) != self.epoch || crate::cache::signed_out_since(self.asked_at) {
+        // A login change clears all cached archives, including public ones.
+        if crate::cache::signed_out_since(self.asked_at) {
+            return Err("a service sign-in changed during extraction; try again".into());
+        }
+        if crate::cache::archive_epoch(&self.archive) != self.epoch {
             return Err("the PMTiles source changed during extraction".into());
         }
         Ok(())
@@ -288,14 +292,14 @@ mod tests {
         let new = || Extract::new(archive.into(), [0., 0., 1., 1.], 0, 0, 4096).unwrap();
         let mut read = new();
         let (tx, rx) = mpsc::channel();
-        read.waiting = Some((Instant::now() - crate::cache::LONG_READ, rx));
+        read.waiting = Some((Instant::now(), rx));
         assert!(matches!(read.advance(), Err(e) if e.contains("timed out")));
         drop(tx);
 
         let dropped = |read: &mut Extract| {
             let (tx, rx) = mpsc::channel();
             tx.send(Err(crate::cache::DROPPED.into())).unwrap();
-            read.waiting = Some((Instant::now() - crate::cache::LONG_READ, rx));
+            read.waiting = Some((Instant::now(), rx));
             read.advance()
         };
         let mut read = new();
@@ -309,6 +313,9 @@ mod tests {
         crate::cache::reload_archive(archive);
         assert!(matches!(read.advance(), Err(e) if e.contains("changed")));
         assert!(matches!(dropped(&mut read), Err(e) if e.contains("changed")));
+        let mut read = new();
+        crate::cache::record_sign_out();
+        assert!(matches!(dropped(&mut read), Err(e) if e.contains("sign-in")));
     }
 
     #[test]
@@ -323,7 +330,7 @@ mod tests {
         read.info = Some(Arc::new(info));
         let (tx, rx) = mpsc::channel();
         tx.send(Ok(Reply::Tile(vec![1, 2, 3]))).unwrap();
-        read.waiting = Some((Instant::now() - crate::cache::LONG_READ, rx));
+        read.waiting = Some((Instant::now(), rx));
         assert_eq!(read.advance().unwrap().unwrap().bytes, original);
     }
 }

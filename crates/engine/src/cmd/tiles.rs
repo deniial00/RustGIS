@@ -581,8 +581,8 @@ fn above_max((min, min_from): (u8, &str), (max, max_from): (u8, &str)) -> String
     format!("minZoom ({min}{min_from}) is above maxZoom ({max}{max_from}): the layer would never be drawn")
 }
 
-/// A zoom level `map.setTiles` is given: a whole number from 0 to [`MAX_ZOOM`], or refused.
-fn zoom_level(p: &Value, key: &str) -> Result<Option<u8>, String> {
+/// A zoom level for setting or extracting tiles: a whole number from 0 to [`MAX_ZOOM`], or refused.
+pub(super) fn zoom_level(p: &Value, key: &str) -> Result<Option<u8>, String> {
     match p.get(key).filter(|v| !v.is_null()) {
         None => Ok(None),
         Some(v) => v

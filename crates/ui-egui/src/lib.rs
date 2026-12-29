@@ -9333,7 +9333,13 @@ impl RustGisApp {
                 }
                 if which == "extractTiles" {
                     let form = extracttiles::Form::new(&self.session, p)?;
-                    self.dialogs.replace_with(dialogs::Dialogs { open: Some("extractTiles"), extract: Some(form), ..Default::default() });
+                    self.dialogs.replace_with(dialogs::Dialogs {
+                        open: Some("extractTiles"),
+                        extract: Some(form),
+                        ask_focus: true,
+                        reset_collapse: true,
+                        ..Default::default()
+                    });
                     return Ok(Value::Null);
                 }
                 if matches!(which, "repairSource" | "repairTiles") {

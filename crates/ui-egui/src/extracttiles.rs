@@ -17,7 +17,7 @@ pub(crate) struct Form {
     owner: MapOwner,
     instance: u64,
     url: String,
-    bounds: String,
+    pub(super) bounds: String,
     min: u8,
     max: u8,
     path: String,
@@ -71,14 +71,15 @@ pub(crate) fn show(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     ui.label(tl!("Whole tiles intersecting this area, including every source layer. Only download where the provider allows it."));
     let label = ui.label(tl!("West, south, east, north (degrees)"));
     let field_width = (ui.available_width() - 132.0).max(100.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut form.bounds).desired_width(field_width)).labelled_by(label.id);
+    let bounds = ui.horizontal_wrapped(|ui| {
+        let edit = ui.add(egui::TextEdit::singleline(&mut form.bounds).desired_width(field_width)).labelled_by(label.id);
         if ui.button(tl!("Use map view")).clicked() {
             match extent(&app.session) {
                 Ok(b) => form.bounds = b,
                 Err(e) => app.dialogs.error = Some(e),
             }
         }
+        edit.id
     });
     ui.horizontal_wrapped(|ui| {
         let min = ui.label(tl!("Minimum zoom"));
@@ -120,6 +121,8 @@ pub(crate) fn show(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             return false;
         }
     }
+    let length = form.bounds.chars().count();
+    dialogs::focus_dialog_text(app, ui, bounds.inner, length);
     dialogs::buttons(app, ui, if download { "Download" } else { "Extract" }, |app| {
         let form = app.dialogs.extract.as_ref().ok_or(tl!("Open Extract PMTiles again."))?;
         let index = form.target(&app.session).ok_or(tl!("The PMTiles layer changed."))?;
@@ -131,11 +134,10 @@ pub(crate) fn show(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             p["path"] = json!(form.path.trim());
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let add =
-                    form.after.map(|overlay| (form.owner.clone(), json!({"url":form.path.trim(), "kind":"pmtiles", "overlay":overlay})));
-                app.run("map.extractTiles", p)?;
-                if let Some((owner, add)) = add {
-                    crate::exportjob::add_extract_after(app, owner, add);
+                let add = form.after.map(|overlay| (form.owner.clone(), overlay));
+                let answer = app.run("map.extractTiles", p)?;
+                if let Some((owner, overlay)) = add {
+                    crate::exportjob::add_extract_after(app, owner, overlay, &answer);
                 }
             }
             #[cfg(target_arch = "wasm32")]

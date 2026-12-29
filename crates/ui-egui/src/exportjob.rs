@@ -35,8 +35,8 @@ pub struct ExportJob {
     writes: Option<String>,
     /// Export Table's replayable parameters and active layer, captured before it runs.
     table_step: Option<TableStep>,
-    /// The local archive to add to the map that asked for it, only after commit.
-    extract_after: Option<(crate::dialogs::MapOwner, Value)>,
+    /// The map that asked for the archive, and whether to add it as an overlay.
+    extract_after: Option<(crate::dialogs::MapOwner, bool)>,
     /// A Download as mosaic or as point cloud request, until the download lands. Kept here rather
     /// than in the replaceable STAC pane state.
     list_after: Option<(MosaicFor, crate::stacui::ListFor)>,
@@ -239,13 +239,14 @@ pub fn start(app: &mut RustGisApp, command: &'static str, p: Value) -> Result<Va
 
 /// A user choice in the dialog, not a side effect of the export command.
 /// The ordinary Add gives the file its own Undo step.
-pub(crate) fn add_extract_after(app: &mut RustGisApp, owner: crate::dialogs::MapOwner, params: Value) {
+pub(crate) fn add_extract_after(app: &mut RustGisApp, owner: crate::dialogs::MapOwner, overlay: bool, answer: &Value) {
     if let Some(job) = &mut app.export_job
         && job.command == "map.extractTiles"
     {
-        job.extract_after = Some((owner, params));
+        job.extract_after = Some((owner, overlay));
     } else if owner.in_view(&app.session) {
-        let _ = app.run("map.addTiles", params);
+        // The writer resolved a project-relative path or ~. Add its actual file, not the text the user entered.
+        let _ = app.run("map.addTiles", json!({"url":answer.get("path"),"kind":"pmtiles","overlay":overlay}));
     } else {
         app.session.notify(tl!("The extract was saved but not added because the map changed."), false);
     }
@@ -380,11 +381,11 @@ fn land_export(app: &mut RustGisApp) -> bool {
             crate::diskwatch::wrote(app, write, answer);
         }
     }
-    if landed.is_ok()
+    if let Ok(answer) = &landed
         && !cancelled
-        && let Some((owner, params)) = extract_after
+        && let Some((owner, overlay)) = extract_after
     {
-        add_extract_after(app, owner, params);
+        add_extract_after(app, owner, overlay, answer);
     }
     // A download asked to add its files as a mosaic or a point cloud does so now, from the list it
     // saved: another background step, so the window isn't held for the tiles. A download that failed
@@ -698,14 +699,15 @@ mod tests {
         app.run("project.new", json!({})).unwrap();
         let owner = crate::dialogs::MapOwner::of(&app.session);
         for overlay in [true, false] {
-            add_extract_after(&mut app, owner.clone(), json!({"url":path,"overlay":overlay}));
+            add_extract_after(&mut app, owner.clone(), overlay, &json!({"path":path}));
             assert_eq!(app.session.map().tiles[0].overlay, overlay);
+            assert_eq!(std::path::Path::new(&app.session.map().tiles[0].url), path);
             app.run("edit.undo", Value::Null).unwrap();
             assert!(app.session.map().tiles.is_empty());
             assert!(path.is_file());
         }
         app.run("project.new", json!({})).unwrap();
-        add_extract_after(&mut app, owner, json!({"url":path}));
+        add_extract_after(&mut app, owner, false, &json!({"path":path}));
         assert!(app.session.map().tiles.is_empty());
         assert!(app.session.notices.iter().any(|n| n.text.contains("not added because the map changed")));
     }

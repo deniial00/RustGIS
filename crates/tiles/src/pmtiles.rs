@@ -114,6 +114,14 @@ enum Compression {
 }
 
 impl Compression {
+    /// A valid prefix (even a complete empty directory) isn't a complete range.
+    fn decode_leaf(self, bytes: Vec<u8>, expected: u64) -> Result<Vec<u8>, String> {
+        if bytes.len() as u64 != expected {
+            return Err("a truncated PMTiles leaf directory".into());
+        }
+        self.decode(bytes)
+    }
+
     /// Decompresses bytes (bounded, as gzip is).
     fn decode(self, b: Vec<u8>) -> Result<Vec<u8>, String> {
         use std::io::Read;
@@ -1003,7 +1011,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         at,
         e.length,
         Box::new(move |b| {
-            let leaf = b.and_then(|b| info.internal.decode(b)).and_then(|b| parse_dir(&b)).map(Arc::new);
+            let leaf = b.and_then(|b| info.internal.decode_leaf(b, e.length)).and_then(|b| parse_dir(&b)).map(Arc::new);
             finish_leaf(key, leaf, epoch, asked_at);
         }),
     );
@@ -1254,11 +1262,7 @@ fn validate_directories(
                 return Err("PMTiles index exceeds validation budget".into());
             }
             seen.insert(key, None);
-            let bytes = read_file(archive, at, e.length)?;
-            if bytes.len() as u64 != e.length {
-                return Err("a truncated PMTiles leaf directory".into());
-            }
-            let bytes = info.internal.decode(bytes)?;
+            let bytes = info.internal.decode_leaf(read_file(archive, at, e.length)?, e.length)?;
             if bytes.len() as u64 > budget.decoded {
                 return Err("PMTiles index exceeds validation budget".into());
             }
@@ -2422,6 +2426,14 @@ pub(crate) mod tests {
             assert!(get(&format!("pmtiles:1/2/0@{a}")).unwrap().is_empty());
             assert!(get(&format!("pmtiles:9/0/0@{a}")).unwrap().is_empty());
         }
+        // A short leaf that would parse as empty must not silently lose a tile.
+        let mut cut = archive(&tiles, 1, true, "{}");
+        let leaf = u64_at(&cut, 40).unwrap() as usize;
+        cut[leaf] = 0;
+        cut.truncate(leaf + 1);
+        let short = dir.join("short-leaf.pmtiles");
+        std::fs::write(&short, cut).unwrap();
+        assert!(get(&format!("pmtiles:0/0/0@{}", short.display())).unwrap_err().contains("truncated PMTiles leaf"));
         // Not an archive.
         let bad = dir.join("bad.pmtiles");
         std::fs::write(&bad, b"not one").unwrap();

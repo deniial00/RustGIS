@@ -1512,7 +1512,7 @@ fn name_box(app: &mut RustGisApp, ui: &mut egui::Ui, label: &str) {
 
 /// [`focus_dialog_box`] for a one-line box that opens filled in: its `length` characters are
 /// selected as the dialog opens, so typing replaces them.
-fn focus_dialog_text(app: &mut RustGisApp, ui: &egui::Ui, id: egui::Id, length: usize) {
+pub(super) fn focus_dialog_text(app: &mut RustGisApp, ui: &egui::Ui, id: egui::Id, length: usize) {
     // A refused text keeps its cursor, to be corrected.
     if focus_dialog_box(app, ui, id) && app.dialogs.error.is_none() {
         let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -5467,13 +5467,16 @@ mod tests {
         }
     }
 
-    /// New Bookmark, By Coordinates, Camera, From URL and Add Tile Layer open with the cursor in their
+    /// Bookmark, coordinates, camera, address, tile and extract dialogs open with the cursor in their
     /// first box, what it holds selected: typing and Delete act on it, and the feature selected on the
     /// map stays (#5838).
     #[test]
     fn the_dialogs_with_a_text_box_take_what_is_typed_and_delete_from_the_map() {
-        for which in ["bookmark", "goToXY", "camera", "addUrl", "addTiles"] {
+        for which in ["bookmark", "goToXY", "camera", "addUrl", "addTiles", "extractTiles"] {
             let mut app = RustGisApp::with_sample();
+            if which == "extractTiles" {
+                app.run("map.addTiles", json!({"id":"atlas","url":"https://tiles.invalid/world.pmtiles","visible":false})).unwrap();
+            }
             let cities = app.session.layer_id(&json!({"layer": "Cities"})).unwrap();
             app.run("select.rows", json!({"layer": cities, "rows": [0]})).unwrap();
             // The whole window, whose map takes the Delete no box has.
@@ -5492,11 +5495,19 @@ mod tests {
             let left = |h: &egui_kittest::Harness<RustGisApp>| h.state().session.map().layer(cities).unwrap().dataset.features.len();
             let typed = |h: &egui_kittest::Harness<RustGisApp>| {
                 let d = &h.state().dialogs;
-                if matches!(which, "goToXY" | "camera") { d.a.clone() } else { d.text.clone() }
+                match which {
+                    "goToXY" | "camera" => d.a.clone(),
+                    "extractTiles" => d.extract.as_ref().unwrap().bounds.clone(),
+                    _ => d.text.clone(),
+                }
             };
             h.run_steps(2);
             let all = left(&h);
-            h.state_mut().run("ui.dialog", json!({"name": which})).unwrap();
+            let mut params = json!({"name":which});
+            if which == "extractTiles" {
+                params["index"] = json!(0);
+            }
+            h.state_mut().run("ui.dialog", params).unwrap();
             h.run_steps(3);
             h.key_press(egui::Key::Delete);
             h.run_steps(2);

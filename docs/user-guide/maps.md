@@ -757,7 +757,9 @@ every source layer, not just visible features. Check that the provider allows
 downloads. Split a box at the antimeridian. For more than 4,096 tile addresses or
 a file too large for memory, take a smaller area or fewer zooms.
 RustGIS reports zoom levels outside the source range and saves only available
-tiles. If the selection has no tiles, it writes no file.
+tiles. If the selection has no tiles, it writes no file. The extract keeps the
+archive credit and source layer descriptions, not the original download URLs
+or whole-archive statistics, which would describe the wrong area.
 
 On desktop choose a `.pmtiles` file, then **Add as basemap**, **Add as overlay**
 or **Save only**. The online layer stays in the map: hide or remove it for offline use.

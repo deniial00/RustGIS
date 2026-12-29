@@ -37,9 +37,7 @@ fn prepare(s: &Session, p: &Value) -> Result<(String, Job), String> {
     } else {
         pmtiles::check_local(path)?;
     }
-    let zoom = |k| {
-        p.get(k).and_then(Value::as_u64).and_then(|v| u8::try_from(v).ok()).ok_or_else(|| format!("give {k} as a whole zoom level 0–24"))
-    };
+    let zoom = |key| tiles::zoom_level(p, key)?.ok_or_else(|| format!("give {key} as a whole zoom level 0–24"));
     let bounds = <[f64; 4] as serde::Deserialize>::deserialize(p.get("bounds").unwrap_or(&Value::Null))
         .map_err(|_| "give bounds as [west, south, east, north] in degrees")?;
     let url = crate::service_logins::fetch_url(tile.reads_anonymously(&tile.url), &tile.url);

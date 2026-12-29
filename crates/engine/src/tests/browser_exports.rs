@@ -54,10 +54,14 @@ fn pmtiles_extract_download_matches_the_file() {
     let params = json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":"east.pmtiles"});
     let path = files.path().join("east.pmtiles");
     let file = path.to_str().unwrap();
-    let args = to(&params, file);
+    desktop.run("project.saveAs", &json!({"path":files.path().join("atlas.rgis")})).unwrap();
+    let mut args = params.clone();
+    args["minZoom"] = json!(1.0);
+    args["maxZoom"] = json!(1.0);
     let undo = desktop.undo_depth();
     let mark = desktop.notice_mark();
     let answer = desktop.run("map.extractTiles", &args).unwrap();
+    assert_eq!(std::path::Path::new(answer["path"].as_str().unwrap()), path);
     assert!(desktop.notices_since(mark).iter().all(|n| n.loss().is_none()));
     assert_eq!(answer["skippedZooms"], json!([]));
     assert_eq!(desktop.undo_depth(), undo);
@@ -126,8 +130,10 @@ fn pmtiles_extract_refuses_invalid_or_incomplete_requests_without_replacing_a_fi
         ("bounds", json!([0, 86, 10, 89])),
         ("bounds", json!([0, 0, 0, 1])),
         ("minZoom", json!(2)),
+        ("minZoom", json!(-1.0)),
+        ("minZoom", json!(0.5)),
         ("maxZoom", json!(1.5)),
-        ("maxZoom", json!(25)),
+        ("maxZoom", json!(25.0)),
         ("maxZoom", json!(24)),
         ("path", json!("not.png")),
     ] {
