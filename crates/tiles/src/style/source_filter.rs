@@ -173,4 +173,29 @@ mod tests {
         assert!(!set(&mut rules, "a", Some(&condition)));
         assert_eq!(rules[0]["filter"], deep);
     }
+
+    #[test]
+    fn a_forged_marker_is_refused_and_leaves_the_rule_alone() {
+        let (has, cmp, own) = (json!(["has", "a"]), json!(["==", ["get", "a"], 1]), json!(["==", ["get", "b"], 2]));
+        for (mark, filter) in [
+            (json!(true), Value::Null),
+            (json!(true), json!([])),
+            (json!(true), json!("all")),
+            (json!(true), own.clone()),
+            (json!("yes"), json!(["all", has, cmp])),
+            (json!(false), json!(["all", has, cmp, own])),
+            (json!(true), json!(["any", has, cmp, own])),
+            (json!(true), json!(["all", has, cmp, own, own])),
+            (json!(true), json!(["all", ["has", "c"], cmp, own])),
+            (json!(true), json!(["all", ["has", "$type"], ["==", "$type", "Point"]])),
+            (json!(true), json!(["all", has, ["==", "a", 1], own])),
+            (json!(true), json!(["all", has, ["==", ["get", "a"], ["get", "b"]], own])),
+        ] {
+            let mut rules = vec![json!({"source-layer":"s","filter":filter,"metadata":{MARK:mark}})];
+            let before = rules.clone();
+            let condition = Condition { field: "a".into(), operator: "==", value: json!(3) };
+            assert!(!set(&mut rules, "s", Some(&condition)) && !set(&mut rules, "s", None), "{before:?}");
+            assert_eq!(rules, before);
+        }
+    }
 }

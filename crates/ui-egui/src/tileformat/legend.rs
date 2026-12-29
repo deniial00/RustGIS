@@ -77,12 +77,15 @@ impl Swatch {
                 let stroke = Stroke::new(layer.line_width(&f).clamp(1.0, 3.0), color(layer.line_color(&f), layer.line_opacity(&f)));
                 include(&mut self.line, stroke, &mut self.varies);
             }
-            LayerKind::Circle => {
+            // As the map: a point without a size, or a symbol without text, draws no sample.
+            LayerKind::Circle if layer.circle_radius(&f) > 0.0 => {
                 let alpha = layer.circle_opacity(&f);
                 let stroke = Stroke::new(layer.circle_stroke_width(&f).min(2.0), color(layer.circle_stroke_color(&f), alpha));
                 include(&mut self.point, (color(layer.circle_color(&f), alpha), stroke), &mut self.varies);
             }
-            LayerKind::Symbol => include(&mut self.label, color(layer.text_color(&f), 1.0), &mut self.varies),
+            LayerKind::Symbol if layer.has_layout("text-field") => {
+                include(&mut self.label, color(layer.text_color(&f), 1.0), &mut self.varies)
+            }
             _ => {}
         }
     }
@@ -147,5 +150,17 @@ mod tests {
             s.add(&json!({"type":"line","paint":{"line-color":color}}));
         }
         assert!(s.varies);
+    }
+
+    #[test]
+    fn rules_that_draw_no_point_or_text_give_no_sample() {
+        let mut s = Swatch::default();
+        s.add(&json!({"type":"circle","paint":{"circle-radius":0,"circle-color":"red"}}));
+        s.add(&json!({"type":"symbol","layout":{"icon-image":"dot"},"paint":{"text-color":"red"}}));
+        assert!(s.point.is_none() && s.label.is_none() && !s.varies);
+        s.add(&json!({"type":"circle","paint":{"circle-color":"red"}}));
+        s.add(&json!({"type":"symbol","layout":{"text-field":["get","name"]},"paint":{"text-color":"blue"}}));
+        assert_eq!((s.point.map(|p| p.0), s.label), (Some(Color32::RED), Some(Color32::BLUE)));
+        assert!(!s.varies);
     }
 }

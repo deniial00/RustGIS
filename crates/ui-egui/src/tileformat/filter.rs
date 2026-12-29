@@ -20,9 +20,10 @@ impl Draft {
     }
 
     fn condition(&self) -> Option<Condition> {
-        let field = self.field.trim();
+        // An archive's attribute names are matched exactly, outer spaces included.
+        let field = self.field.as_str();
         let text = self.text.trim();
-        if matches!(field, "" | "$id" | "$type") || text.is_empty() {
+        if field.trim().is_empty() || matches!(field, "$id" | "$type") || text.is_empty() {
             return None;
         }
         let value = match serde_json::from_str::<Value>(text) {
@@ -70,6 +71,9 @@ pub(super) fn show(ui: &mut Ui, source: Id, current: Option<&Condition>) -> Opti
         if condition.is_none() && !d.field.is_empty() && !d.text.is_empty() {
             ui.label(tl!("Use a field other than $id or $type and a single value. For true or false use == or !=."));
         }
+        if condition.is_some() && d.field.trim() != d.field {
+            ui.label(tl!("The attribute name starts or ends with a space, which must match too."));
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(condition.is_some() && condition.as_ref() != current, egui::Button::new(tl!("Apply filter"))).clicked() {
                 edit = condition.map(Edit::Apply);
@@ -100,5 +104,22 @@ mod tests {
         }
         draft.text = "[\"get\",\"other\"]".into();
         assert!(draft.condition().is_none());
+    }
+
+    #[test]
+    fn attribute_names_are_kept_exactly() {
+        let mut draft = Draft::new(Id::unique("test"), None);
+        draft.text = "Park".into();
+        for name in ["name ", " name", "it's \"odd\" é", "$id "] {
+            draft.field = name.into();
+            let condition = draft.condition().unwrap();
+            assert_eq!(condition.field, name);
+            // Opening a saved condition again leaves it as it was.
+            assert_eq!(Draft::new(Id::unique("test"), Some(&condition)).condition(), Some(condition));
+        }
+        for name in ["", "  ", "$id", "$type"] {
+            draft.field = name.into();
+            assert!(draft.condition().is_none(), "{name:?}");
+        }
     }
 }
