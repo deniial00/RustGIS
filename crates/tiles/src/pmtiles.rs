@@ -23,6 +23,9 @@ use web_time::{Duration, Instant};
 
 use crate::cache::{Done, MAX_BYTES, caller_callback};
 
+mod extract;
+pub use extract::{Extract, Extracted};
+
 /// The scheme of a tile address read from a PMTiles archive.
 pub const SCHEME: &str = "pmtiles:";
 
@@ -925,7 +928,19 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
             done(Err("a tile outside the archive".into()));
             return;
         };
-        read(&archive, at, e.length, Box::new(move |b| done(b.and_then(|b| tile.decode(b)))));
+        read(
+            &archive,
+            at,
+            e.length,
+            Box::new(move |b| {
+                done(b.and_then(|b| {
+                    if b.len() as u64 != e.length {
+                        return Err("incomplete PMTiles tile range".into());
+                    }
+                    tile.decode(b)
+                }))
+            }),
+        );
         return;
     }
     // A leaf directory.
@@ -2344,6 +2359,33 @@ pub(crate) mod tests {
             assert!(write(vec![(0, 0, 0, b"ok".to_vec()), (z, x, y, b"bad".to_vec())], &new(TileType::Mvt)).is_err(), "{z}/{x}/{y}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extract_reads_compressed_leaves_and_preserves_only_the_requested_tiles() {
+        let _turn = crate::cache::turn();
+        let file = std::env::temp_dir().join(format!("rustgis-extract-{}.pmtiles", std::process::id()));
+        let source = archive_with(
+            &[(0, 0, 0, vec![1]), (1, 0, 0, vec![2]), (1, 1, 0, vec![3]), (2, 2, 1, vec![4])],
+            1,
+            true,
+            r#"{"vector_layers":[{"id":"parks"}],"attribution":"Survey","minzoom":0,"bounds":[-180,-85,180,85]}"#,
+            2,
+        );
+        std::fs::write(&file, source).unwrap();
+        let run = |bounds, min, max, room| Extract::new(file.display().to_string(), bounds, min, max, room)?.run().map(|done| done.bytes);
+        let bounds = [0.0, 0.0, 180.0, 85.0];
+        let got = run(bounds, 1, 2, 4096).unwrap();
+        let output = NewArchive {
+            tile_type: TileType::Mvt,
+            gzipped_tiles: false,
+            bounds,
+            metadata: serde_json::json!({"attribution":"Survey","vector_layers":[{"id":"parks"}]}),
+        };
+        assert_eq!(got, write(vec![(1, 1, 0, vec![3]), (2, 2, 1, vec![4])], &output).unwrap());
+        assert!(run(bounds, 1, 2, got.len() - 1).unwrap_err().contains("smaller"));
+        assert!(run([0.0, -85.0, 180.0, 0.0], 1, 2, 4096).unwrap_err().contains("no tiles"));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

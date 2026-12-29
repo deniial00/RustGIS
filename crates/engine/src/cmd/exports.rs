@@ -149,6 +149,7 @@ pub(crate) fn destination<'a>(id: &str, params: &'a Value, tool: Option<&rustgis
         "data.convert",
         "map.exportOrbit",
         "map.exportBlock",
+        "map.extractTiles",
         "time.export",
         "layout.save",
         "report.save",

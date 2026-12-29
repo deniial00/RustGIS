@@ -54,6 +54,7 @@ mod embeddingsui;
 mod exportjob;
 mod exprcomplete;
 mod extensionsui;
+mod extracttiles;
 mod failureui;
 mod fieldlists;
 mod fieldmenu;
@@ -9330,6 +9331,11 @@ impl RustGisApp {
                     });
                     return Ok(Value::Null);
                 }
+                if which == "extractTiles" {
+                    let form = extracttiles::Form::new(&self.session, p)?;
+                    self.dialogs.replace_with(dialogs::Dialogs { open: Some("extractTiles"), extract: Some(form), ..Default::default() });
+                    return Ok(Value::Null);
+                }
                 if matches!(which, "repairSource" | "repairTiles") {
                     let form = (|| {
                         let target = if which == "repairSource" {
@@ -11200,6 +11206,7 @@ impl RustGisApp {
         #[cfg(not(target_arch = "wasm32"))]
         panes::poll_tool_run(self, ctx);
         self.poll_downloads();
+        extracttiles::poll(self, ctx);
         let _ = self.deliver_gp_files(Ok(Value::Null));
         // A value picked under Dynamic Text lasts while the text tool does, however the tool
         // changes (Esc, another tool, a text placed without Keep Tool, a command).

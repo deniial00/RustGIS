@@ -41,7 +41,87 @@ const TESTED_AS_FILE_COMMANDS: &[&str] = &[
     "project.package",
     "map.package",
     "gp.package",
+    "map.extractTiles", // Asynchronous ranges: pmtiles_extract_download_matches_the_file below.
 ];
+
+#[test]
+fn pmtiles_extract_download_matches_the_file() {
+    use crate::cmd::gp::extract;
+    use crate::render::rustgis_tiles::pmtiles;
+    let files = Files::new();
+    let (url, sent) = super::serve_ranges(super::extract_fixture());
+    let mut desktop = super::extract_session(Session::new(Project::default()), &url);
+    let params = json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":"east.pmtiles"});
+    let path = files.path().join("east.pmtiles");
+    let file = path.to_str().unwrap();
+    let args = to(&params, file);
+    let undo = desktop.undo_depth();
+    let answer = desktop.run("map.extractTiles", &args).unwrap();
+    assert_eq!(desktop.undo_depth(), undo);
+    assert_eq!(answer["tiles"], 1);
+    assert!(sent.load(Ordering::Relaxed) < 32 << 10, "must not download the western tile");
+    let info = pmtiles::read_info_local(file).unwrap();
+    assert_eq!(info.tile_type, pmtiles::TileType::Png);
+    assert_eq!(info.bounds, [0.0, 0.0, 12.0, 45.0]);
+    assert_eq!(info.attribution(), "Survey");
+    let mut web = super::extract_session(Session::new(Project::default()), &url);
+    web.queue_gp_files = true;
+    let pending = web.run("map.extractTiles", &params).unwrap();
+    assert!(web.take_gp_files().is_empty());
+    assert!(web.run("map.extractTiles", &params).is_err());
+    assert!(web.acknowledge_gp_file(pending["download"].as_u64().unwrap(), None).is_err());
+    while extract::progress(&web).is_some() {
+        extract::advance(&mut web, false).unwrap();
+    }
+    let (name, bytes, delivered) = deliver(&mut web, &pending, None);
+    assert_eq!(name, "east.pmtiles");
+    assert_eq!(bytes, std::fs::read(file).unwrap());
+    assert_eq!(delivered.unwrap()["tiles"], 1);
+    web.run("map.extractTiles", &params).unwrap();
+    assert!(extract::advance(&mut web, true).unwrap_err().contains("cancelled"));
+    assert!(web.take_gp_files().is_empty());
+    assert_eq!(web.waiting_download_count(), 0);
+    web.download_cap = Some(8);
+    web.run("map.extractTiles", &params).unwrap();
+    let error = loop {
+        if let Err(e) = extract::advance(&mut web, false) {
+            break e;
+        }
+        assert!(extract::progress(&web).is_some());
+    };
+    assert!(error.contains("smaller"), "{error}");
+    assert!(web.take_gp_files().is_empty());
+}
+
+#[test]
+fn pmtiles_extract_refuses_invalid_or_incomplete_requests_without_replacing_a_file() {
+    let files = Files::new();
+    let path = files.path().join("mine.pmtiles");
+    std::fs::write(&path, "original").unwrap();
+    let (url, sent) = super::serve_ranges(super::extract_fixture());
+    let mut s = super::extract_session(Session::new(Project::default()), &url);
+    let p = json!({"index":0,"bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":path});
+    for (key, bad) in [
+        ("bounds", json!([170, 0, -170, 10])),
+        ("bounds", json!([0, 86, 10, 89])),
+        ("bounds", json!([0, 0, 0, 1])),
+        ("minZoom", json!(2)),
+        ("maxZoom", json!(1.5)),
+        ("maxZoom", json!(25)),
+        ("maxZoom", json!(24)),
+        ("path", json!("not.png")),
+    ] {
+        let mut args = p.clone();
+        args[key] = bad;
+        assert!(s.run("map.extractTiles", &args).is_err(), "{args}");
+    }
+    assert_eq!(sent.load(Ordering::Relaxed), 0);
+    let mut data = super::extract_fixture();
+    data.pop();
+    let mut cut = super::extract_session(Session::new(Project::default()), &super::serve_ranges(data).0);
+    assert!(cut.run("map.extractTiles", &p).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"original");
+}
 
 /// The declared background exports these tests list.
 fn declared_exports() -> impl Iterator<Item = &'static str> {
