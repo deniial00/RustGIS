@@ -7757,6 +7757,38 @@ mod tests {
         }
     }
 
+    /// Add Tile Layer's Minimum zoom reaches the layer, and one that isn't a number is said (#4088).
+    #[test]
+    fn add_tiles_takes_a_minimum_zoom() {
+        use egui_kittest::kittest::Queryable;
+
+        // Typed, a value that isn't a zoom level is refused (map.addTiles would fit it).
+        const FROM_0_TO_24: &str = "Minimum zoom is a whole number from 0 to 24";
+        for (min, error) in
+            [("12", None), ("twelve", Some("Minimum zoom must be a number")), ("12.5", Some(FROM_0_TO_24)), ("25", Some(FROM_0_TO_24))]
+        {
+            let mut app = RustGisApp::with_sample();
+            app.run("project.new", json!({})).unwrap();
+            app.run("ui.dialog", json!({"name": "addTiles"})).unwrap();
+            app.dialogs.text = "https://example.com/{z}/{x}/{y}.png".into();
+            app.dialogs.d = min.into();
+            app.dialogs.c = "16".into();
+            let mut h = app_harness(app);
+            h.run_steps(3);
+            h.get_by_label("Add").click();
+            h.run_steps(3);
+            let ranges: Vec<_> = h.state().session.map().tiles.iter().map(|t| (t.min_zoom, t.max_zoom)).collect();
+            match error {
+                None => assert_eq!(ranges, [(12, 16)]),
+                Some(expected) => {
+                    assert!(ranges.is_empty(), "{min}: {ranges:?}");
+                    let shown = h.state().dialogs.error.clone().unwrap_or_default();
+                    assert!(shown.contains(expected), "{min}: {shown}");
+                }
+            }
+        }
+    }
+
     fn move_token_dialog(which: &str, url: &str) -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
         let scheme = if url.starts_with("http://") { "http" } else { "https" };
@@ -8122,38 +8154,6 @@ mod tests {
         assert_eq!(h.state().dialogs.text, url);
         assert_eq!(h.state().session.connections.find("Second").unwrap().auth, "header");
         assert!(h.state().session.connections.find("First").unwrap().auth.is_empty());
-    }
-
-    /// Add Tile Layer's Minimum zoom reaches the layer, and one that isn't a number is said (#4088).
-    #[test]
-    fn add_tiles_takes_a_minimum_zoom() {
-        use egui_kittest::kittest::Queryable;
-
-        // Typed, a value that isn't a zoom level is refused (map.addTiles would fit it).
-        const FROM_0_TO_24: &str = "Minimum zoom is a whole number from 0 to 24";
-        for (min, error) in
-            [("12", None), ("twelve", Some("Minimum zoom must be a number")), ("12.5", Some(FROM_0_TO_24)), ("25", Some(FROM_0_TO_24))]
-        {
-            let mut app = RustGisApp::with_sample();
-            app.run("project.new", json!({})).unwrap();
-            app.run("ui.dialog", json!({"name": "addTiles"})).unwrap();
-            app.dialogs.text = "https://example.com/{z}/{x}/{y}.png".into();
-            app.dialogs.d = min.into();
-            app.dialogs.c = "16".into();
-            let mut h = app_harness(app);
-            h.run_steps(3);
-            h.get_by_label("Add").click();
-            h.run_steps(3);
-            let ranges: Vec<_> = h.state().session.map().tiles.iter().map(|t| (t.min_zoom, t.max_zoom)).collect();
-            match error {
-                None => assert_eq!(ranges, [(12, 16)]),
-                Some(expected) => {
-                    assert!(ranges.is_empty(), "{min}: {ranges:?}");
-                    let shown = h.state().dialogs.error.clone().unwrap_or_default();
-                    assert!(shown.contains(expected), "{min}: {shown}");
-                }
-            }
-        }
     }
 
     /// On the desktop with off-frame reads enabled, Add Delimited Text queues disk CSV reads
