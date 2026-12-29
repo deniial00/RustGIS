@@ -46,13 +46,23 @@ fn prepare(s: &Session, p: &Value) -> Result<(String, Job), String> {
 }
 
 fn result(path: String, data: Extracted, download: bool) -> Result<Wrote, String> {
-    let Extracted { bytes, tiles, min_zoom, max_zoom, skipped_zooms } = data;
+    let Extracted { bytes, tiles, min_zoom, max_zoom, skipped_zooms, omitted_metadata } = data;
     let mut notes = Notes::default();
     let answer = json!({"path":path,"tiles":tiles,"minZoom":min_zoom,"maxZoom":max_zoom,"bytes":bytes.len(),"skippedZooms":skipped_zooms});
     if !skipped_zooms.is_empty() {
         notes.push(Note::loss(
             LossCode::DroppedPmtilesZooms,
             format!("{path}: skipped {} zoom levels outside the source archive's range: {skipped_zooms:?}", skipped_zooms.len()),
+        ));
+    }
+    if !omitted_metadata.is_empty() {
+        notes.push(Note::loss(
+            LossCode::DroppedPmtilesMetadata,
+            format!(
+                "{path}: left out {} metadata fields describing the source archive: {}",
+                omitted_metadata.len(),
+                omitted_metadata.join(", ")
+            ),
         ));
     }
     notes.push(Note::plain(format!("Exported {path}: {tiles} tiles at zooms {min_zoom}–{max_zoom}")));

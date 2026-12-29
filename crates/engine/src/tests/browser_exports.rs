@@ -45,6 +45,35 @@ const TESTED_AS_FILE_COMMANDS: &[&str] = &[
 ];
 
 #[test]
+fn pmtiles_extract_reports_source_only_metadata_but_regenerates_extent_and_zooms() {
+    use crate::render::rustgis_tiles::pmtiles::{self, NewArchive, TileType};
+    let files = Files::new();
+    let path = files.path().join("region.pmtiles");
+    let archive = NewArchive {
+        tile_type: TileType::Mvt,
+        gzipped_tiles: false,
+        bounds: [-180., -85., 180., 85.],
+        metadata: json!({"tiles":["https://example.invalid/{z}/{x}/{y}"],"tilestats":{"layerCount":1},"bounds":[-180,-85,180,85],"minzoom":0,"maxzoom":8,"center":[0,0,0],"attribution":"Survey"}),
+    };
+    let bytes = pmtiles::write(vec![(1, 1, 0, vec![42])], &archive).unwrap();
+    let mut s = super::extract_session(Session::new(Project::default()), &super::serve_ranges(bytes).0);
+    let mark = s.notice_mark();
+    s.run("map.extractTiles", &json!({"name":"Atlas","bounds":[0,0,12,45],"minZoom":1,"maxZoom":1,"path":path})).unwrap();
+    let info = pmtiles::read_info_local(path.to_str().unwrap()).unwrap();
+    assert_eq!(info.metadata, json!({"attribution":"Survey"}));
+    assert_eq!((info.bounds, info.min_zoom, info.max_zoom), ([0., 0., 12., 45.], 1, 1));
+    let notices = s.notices_since(mark);
+    let losses: Vec<_> = notices.iter().filter(|n| n.loss().is_some()).collect();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].loss(), Some(rustgis_data::loss::LossCode::DroppedPmtilesMetadata));
+    assert!(
+        losses[0].text.contains("region.pmtiles")
+            && losses[0].text.contains("2 metadata fields")
+            && losses[0].text.contains("tiles, tilestats")
+    );
+}
+
+#[test]
 fn pmtiles_extract_download_matches_the_file() {
     use crate::cmd::gp::extract;
     use crate::render::rustgis_tiles::pmtiles;

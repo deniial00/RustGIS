@@ -21,7 +21,7 @@ use rustgis_data::capped::{Buffer, Limit};
 use serde_json::Value;
 use web_time::{Duration, Instant};
 
-use crate::cache::{Done, MAX_BYTES, caller_callback};
+use crate::cache::{Done, MAX_BYTES, Validators, caller_callback};
 
 mod extract;
 pub use extract::{Extract, Extracted};
@@ -83,9 +83,18 @@ pub struct Info {
     internal: Compression,
     tile: Compression,
     epoch: u64,
+    /// The HTTP response containing the header and root directory.
+    validators: Arc<Validators>,
 }
 
 impl Info {
+    fn checked_range(&self, (bytes, validators): (Vec<u8>, Validators)) -> Result<Vec<u8>, String> {
+        if !self.validators.same_file(&validators) {
+            return Err("the remote PMTiles archive changed; reload the layer and try again".into());
+        }
+        Ok(bytes)
+    }
+
     /// The names of the metadata's vector layers, as
     /// [`source_layers::of_metadata`](rustgis_data::source_layers::of_metadata) keeps them.
     pub fn vector_layers(&self) -> &[String] {
@@ -591,9 +600,13 @@ enum Leaf {
     Loading(Vec<Box<dyn FnOnce(Result<Arc<Vec<Entry>>, String>) + Send>>),
 }
 
-fn leaves() -> &'static Mutex<HashMap<(String, u64), Leaf>> {
-    static L: OnceLock<Mutex<HashMap<(String, u64), Leaf>>> = OnceLock::new();
-    L.get_or_init(Mutex::default)
+/// A pending leaf can outlive its header. Share only the same file version
+/// and exact span, even when two directory entries point at the same offset.
+type LeafKey = (String, u64, u64, Arc<Validators>);
+
+fn leaves() -> &'static Mutex<HashMap<LeafKey, Leaf>> {
+    static L: std::sync::LazyLock<Mutex<HashMap<LeafKey, Leaf>>> = std::sync::LazyLock::new(Mutex::default);
+    &L
 }
 
 /// Forgets the archives read (with the tile cache).
@@ -619,7 +632,7 @@ pub(crate) fn forget_archives(archives_of: &std::collections::HashSet<String>) {
         return;
     }
     archives().lock().unwrap_or_else(|e| e.into_inner()).retain(|a, s| !archives_of.contains(a) || matches!(s, State::Loading(_)));
-    leaves().lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, _), l| !archives_of.contains(a) || matches!(l, Leaf::Loading(_)));
+    leaves().lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, ..), l| !archives_of.contains(a) || matches!(l, Leaf::Loading(_)));
 }
 
 /// Pending callbacks are returned for disposal outside the revision lock: dropping a tile's
@@ -627,7 +640,7 @@ pub(crate) fn forget_archives(archives_of: &std::collections::HashSet<String>) {
 pub(crate) fn reload_archive(archive: &str) -> impl Sized {
     let state = archives().lock().unwrap_or_else(|e| e.into_inner()).remove(archive);
     let mut all = leaves().lock().unwrap_or_else(|e| e.into_inner());
-    let keys: Vec<_> = all.keys().filter(|(a, _)| a == archive).cloned().collect();
+    let keys: Vec<_> = all.keys().filter(|(a, ..)| a == archive).cloned().collect();
     let removed: Vec<_> = keys.into_iter().filter_map(|key| all.remove(&key)).collect();
     (state, removed)
 }
@@ -642,7 +655,7 @@ pub(crate) fn forget_untracked(tracked: &HashMap<String, u64>) -> impl Sized + u
     let removed_archives: Vec<_> = archive_keys.into_iter().filter_map(|k| all_archives.remove(&k)).collect();
     drop(all_archives);
     let mut all_leaves = leaves().lock().unwrap_or_else(|e| e.into_inner());
-    let leaf_keys: Vec<(String, u64)> = all_leaves.keys().filter(|(a, _)| !tracked.contains_key(a.as_str())).cloned().collect();
+    let leaf_keys: Vec<_> = all_leaves.keys().filter(|(a, ..)| !tracked.contains_key(a.as_str())).cloned().collect();
     let removed_leaves: Vec<_> = leaf_keys.into_iter().filter_map(|k| all_leaves.remove(&k)).collect();
     (removed_archives, removed_leaves)
 }
@@ -789,7 +802,11 @@ fn load(archive: String, epoch: u64) {
         0,
         HEAD,
         Box::new(move |head| {
-            let parsed = head.and_then(|b| parse_head(&b));
+            let parsed = head.and_then(|(b, validators)| {
+                let (mut info, at, len) = parse_head(&b)?;
+                info.validators = Arc::new(validators);
+                Ok((info, at, len))
+            });
             match parsed {
                 Err(e) => finish(&a, Err(e), epoch, asked_at),
                 Ok((mut info, meta_at, meta_len)) => {
@@ -804,7 +821,8 @@ fn load(archive: String, epoch: u64) {
                         meta_at,
                         meta_len,
                         Box::new(move |m| {
-                            let result = m.and_then(|m| metadata(&mut info, m, meta_len)).map(|()| info);
+                            let result =
+                                m.and_then(|r| info.checked_range(r)).and_then(|m| metadata(&mut info, m, meta_len)).map(|()| info);
                             finish(&a2, result, epoch, asked_at);
                         }),
                     );
@@ -941,7 +959,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
             at,
             e.length,
             Box::new(move |b| {
-                done(b.and_then(|b| {
+                done(b.and_then(|r| info.checked_range(r)).and_then(|b| {
                     if b.len() as u64 != e.length {
                         return Err("incomplete PMTiles tile range".into());
                     }
@@ -961,7 +979,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         done(Err("a leaf directory outside the archive".into()));
         return;
     };
-    let key = (archive.clone(), at);
+    let key = (archive.clone(), at, e.length, info.validators.clone());
     // Continues the lookup once the leaf is there.
     let next: Box<dyn FnOnce(Result<Arc<Vec<Entry>>, String>) + Send> = {
         let (archive, info) = (archive.clone(), info.clone());
@@ -1011,7 +1029,11 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
         at,
         e.length,
         Box::new(move |b| {
-            let leaf = b.and_then(|b| info.internal.decode_leaf(b, e.length)).and_then(|b| parse_dir(&b)).map(Arc::new);
+            let leaf = b
+                .and_then(|r| info.checked_range(r))
+                .and_then(|b| info.internal.decode_leaf(b, e.length))
+                .and_then(|b| parse_dir(&b))
+                .map(Arc::new);
             finish_leaf(key, leaf, epoch, asked_at);
         }),
     );
@@ -1019,7 +1041,7 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
 
 /// Lets go of ready leaves, but not `kept`, until the rest are at most `most` and `most_bytes`
 /// together. Those on their way stay: tiles wait for them.
-fn make_room(all: &mut HashMap<(String, u64), Leaf>, kept: &(String, u64), most: usize, most_bytes: usize) {
+fn make_room(all: &mut HashMap<LeafKey, Leaf>, kept: &LeafKey, most: usize, most_bytes: usize) {
     let size = |l: &Leaf| match l {
         Leaf::Ready(leaf) => std::mem::size_of_val(leaf.as_slice()),
         Leaf::Loading(_) => 0,
@@ -1035,7 +1057,7 @@ fn make_room(all: &mut HashMap<(String, u64), Leaf>, kept: &(String, u64), most:
     });
 }
 
-fn finish_leaf(key: (String, u64), leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
+fn finish_leaf(key: LeafKey, leaf: Result<Arc<Vec<Entry>>, String>, epoch: u64, asked_at: u64) {
     let mut leaf = crate::cache::check_still(&crate::cache::current_still()).and(leaf);
     let waiting = crate::cache::if_archive_current(&key.0, epoch, || {
         lock_point();
@@ -1081,14 +1103,16 @@ fn parse_url(url: &str) -> Option<(u8, u32, u32, String)> {
     (z <= 30 && !archive.is_empty()).then(|| (z, x, y, archive.to_string()))
 }
 
+type RangeDone = Box<dyn FnOnce(Result<(Vec<u8>, Validators), String>) + Send>;
+
 /// Reads `len` bytes at `at` of an archive.
-fn read(archive: &str, at: u64, len: u64, done: Done) {
+fn read(archive: &str, at: u64, len: u64, done: RangeDone) {
     if let Err(e) = crate::cache::check_still(&crate::cache::current_still()) {
         done(Err(e));
         return;
     }
     if len == 0 {
-        done(Ok(Vec::new()));
+        done(Ok((Vec::new(), Validators::default())));
         return;
     }
     if len > MAX_BYTES as u64 {
@@ -1106,10 +1130,11 @@ fn read(archive: &str, at: u64, len: u64, done: Done) {
             return;
         }
         // Read on the fetch workers, as web archives are, never on the frame.
-        crate::cache::fetch_local(url, done);
+        crate::cache::fetch_local(url, Box::new(move |r| done(r.map(|b| (b, Validators::default())))));
         return;
     }
-    crate::cache::fetch_counted(url, done);
+    let ceiling = crate::cache::ceiling_for(&url);
+    crate::cache::fetch_counted_fetched(url, ceiling, Box::new(move |r| done(r.map(|f| (f.bytes, f.validators)))));
 }
 
 /// Reads a range of a local archive (on a fetch worker).
@@ -1358,6 +1383,7 @@ fn parse_head_detail(b: &[u8]) -> Result<(Info, u64, u64, u64), String> {
         internal,
         tile,
         epoch: 0,
+        validators: Arc::default(),
     };
     if meta_len > MAX_BYTES as u64 || meta_at.checked_add(meta_len).is_none() {
         return Err("PMTiles metadata is too large or has an invalid range".into());
@@ -1572,7 +1598,7 @@ pub(crate) mod tests {
         let (asked, done) = held.lock().unwrap().pop().unwrap();
         answer(asked, done);
         assert!(result.recv().unwrap().is_err());
-        if leaves().lock().unwrap().keys().any(|(a, _)| a == url) {
+        if leaves().lock().unwrap().keys().any(|(a, ..)| a == url) {
             failures.push("a retired reader cached a successful leaf directory".into());
             forget_archive(url);
         }
@@ -1685,7 +1711,7 @@ pub(crate) mod tests {
         let epoch = crate::cache::archive_epoch(source);
         let bytes = archive(&[(0, 0, 0, vec![1])], 1, true, "{}");
         let (info, _, _) = parse_head(&bytes).unwrap();
-        let key = (source.to_string(), HEAD);
+        let key: LeafKey = (source.to_string(), HEAD, 1, Arc::default());
         SIGN_OUT_AT_LOCK.set(true);
         finish(source, Ok(info), epoch, crate::mbtiles::epoch());
         assert!(!archives().lock().unwrap().contains_key(source), "the header was kept");
@@ -1719,7 +1745,7 @@ pub(crate) mod tests {
     /// Leaves are kept within a count and a size, the one just read and those on their way always.
     #[test]
     fn leaves_are_kept_within_their_count_and_memory() {
-        let key = |i: usize| ("a".to_string(), i as u64);
+        let key = |i: usize| -> LeafKey { ("a".to_string(), i as u64, 1, Arc::default()) };
         let leaf = |entries: usize| Leaf::Ready(Arc::new(vec![Entry { tile_id: 0, offset: 0, length: 1, run_length: 1 }; entries]));
         let bytes = 20 * std::mem::size_of::<Entry>();
         let mut all: HashMap<_, _> = (0..5).map(|i| (key(i), leaf(10))).collect();
@@ -1748,7 +1774,7 @@ pub(crate) mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(source.into(), State::Loading(vec![Box::new(move |result| tx.send(result.map(|info| info.attribution())).unwrap())]));
-        let key = (source.to_string(), HEAD);
+        let key: LeafKey = (source.to_string(), HEAD, 1, Arc::default());
         let (leaf_tx, leaf_rx) = std::sync::mpsc::channel();
         leaves()
             .lock()
@@ -2365,6 +2391,72 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pmtiles_extract_checks_metadata_leaves_and_tiles_against_the_cached_header() {
+        let _turn = crate::cache::turn();
+        for (case, change) in ["metadata", "leaf", "tile", "modified", "missing", "stable"].into_iter().enumerate() {
+            let url = format!("https://example.invalid/version-{case}.pmtiles");
+            let bytes = archive(&[(0, 0, 0, vec![1, 2, 3])], 1, true, "{}");
+            let change_at = u64_at(
+                &bytes,
+                match change {
+                    "metadata" => 24,
+                    "leaf" => 40,
+                    _ => 56,
+                },
+            )
+            .unwrap();
+            crate::cache::set_fetcher_with_origin(move |address, ceiling, done, _| {
+                let (source, range) = crate::cache::split_range(&address);
+                let (a, b) = range.unwrap();
+                let changed = a == change_at && change != "stable";
+                let mut part = bytes[a as usize..((b + 1) as usize).min(bytes.len())].to_vec();
+                if changed && change == "tile" {
+                    part.fill(9); // same size and offset, different file
+                }
+                let validators = match change {
+                    "modified" => Validators::from_headers(None, Some(if changed { "later" } else { "earlier" })),
+                    "missing" if changed => Validators::default(),
+                    _ => Validators::from_headers(Some(if changed { "\"two\"" } else { "\"one\"" }), None),
+                };
+                done(Ok(crate::cache::Fetched {
+                    bytes: part,
+                    validators,
+                    origin: crate::address::Origin::named(source).narrow_reach(ceiling),
+                }));
+            });
+            if change != "metadata" {
+                info_blocking(&url, Duration::from_secs(5)).unwrap();
+            }
+            let got = Extract::new(url, [0., 0., 1., 1.], 0, 0, 4096).unwrap().run();
+            if change == "stable" {
+                assert_eq!(got.unwrap().tiles, 1);
+            } else {
+                assert!(matches!(got, Err(e) if e.contains("changed")), "{change}");
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cached_leaf_does_not_mask_a_shorter_pointer_at_the_same_offset() {
+        let _turn = crate::cache::turn();
+        let leaf = write_dir(&[Entry { tile_id: 0, offset: 0, length: 3, run_length: 2 }]);
+        let root = [
+            Entry { tile_id: 0, offset: 0, length: leaf.len() as u64, run_length: 0 },
+            Entry { tile_id: 1, offset: 0, length: 1, run_length: 0 },
+        ];
+        let bytes = indexed_archive(&root, leaf);
+        crate::cache::set_fetcher(move |address, done| {
+            let (a, b) = crate::cache::split_range(&address).1.unwrap();
+            done(Ok(bytes[a as usize..((b + 1) as usize).min(bytes.len())].to_vec()));
+        });
+        let file = "https://example.invalid/shorter-pointer.pmtiles";
+        assert_eq!(get(&format!("pmtiles:0/0/0@{file}")).unwrap(), [1, 2, 3]);
+        assert!(get(&format!("pmtiles:1/0/0@{file}")).unwrap_err().contains("directory"));
+    }
+
     #[test]
     fn extract_reads_compressed_leaves_and_preserves_only_the_requested_tiles() {
         let _turn = crate::cache::turn();
@@ -2597,6 +2689,7 @@ pub(crate) mod tests {
             internal: Compression::None,
             tile: Compression::None,
             epoch: 0,
+            validators: Arc::default(),
         });
         archives().lock().unwrap().insert(url.into(), State::Ready(Arc::clone(&ready)));
         match peek_info(url) {

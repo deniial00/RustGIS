@@ -59,6 +59,8 @@ pub struct Extracted {
     pub max_zoom: u8,
     /// Requested levels outside the archive's declared range, not gaps within it.
     pub skipped_zooms: Vec<u8>,
+    /// Source-only fields that would point to or describe the wrong tiles.
+    pub omitted_metadata: Vec<&'static str>,
 }
 
 enum Reply {
@@ -255,20 +257,18 @@ impl Extract {
         let (min_zoom, max_zoom) = builder.zooms.ok_or("no tiles in that area and zoom range")?;
         // The new header supplies the bounds, centre and zooms. Don't copy
         // conflicting TileJSON values or statistics for the entire planet.
-        let metadata: BTreeMap<_, _> = info
-            .metadata
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(k, _)| !matches!(k.as_str(), "bounds" | "center" | "minzoom" | "maxzoom" | "tilestats" | "tiles"))
-            .collect();
+        let mut metadata: BTreeMap<_, _> = info.metadata.as_object().into_iter().flatten().map(|(k, v)| (k.as_str(), v)).collect();
+        for key in ["bounds", "center", "minzoom", "maxzoom"] {
+            metadata.remove(key);
+        }
+        let omitted_metadata = ["tiles", "tilestats"].into_iter().filter(|key| metadata.remove(*key).is_some()).collect();
         let meta = serde_json::to_vec(&metadata).map_err(|e| e.to_string())?;
         if meta.len() > super::MAX_BYTES {
             return Err("PMTiles metadata exceeds the 16 MiB limit".into());
         }
         let output = NewArchive { tile_type: info.tile_type, gzipped_tiles: false, bounds: self.bounds, metadata: serde_json::Value::Null };
         let bytes = builder.finish_with(meta, &output).map_err(|e| format!("{e}; {SMALLER}"))?;
-        Ok(Extracted { bytes, tiles, min_zoom, max_zoom, skipped_zooms: std::mem::take(&mut self.skipped_zooms) })
+        Ok(Extracted { bytes, tiles, min_zoom, max_zoom, skipped_zooms: std::mem::take(&mut self.skipped_zooms), omitted_metadata })
     }
 }
 

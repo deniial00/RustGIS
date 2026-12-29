@@ -760,6 +760,10 @@ RustGIS reports zoom levels outside the source range and saves only available
 tiles. If the selection has no tiles, it writes no file. The extract keeps the
 archive credit and source layer descriptions, not the original download URLs
 or whole-archive statistics, which would describe the wrong area.
+Use a stable archive URL. RustGIS compares each range with the header's strong
+ETag or, failing that, Last-Modified. If the file changed, reload the layer and
+try again. Without a visible validator it cannot detect in-place replacement;
+on the web the server must expose the ETag through CORS for that check.
 
 On desktop choose a `.pmtiles` file, then **Add as basemap**, **Add as overlay**
 or **Save only**. The online layer stays in the map: hide or remove it for offline use.
