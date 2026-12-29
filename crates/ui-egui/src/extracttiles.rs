@@ -147,6 +147,17 @@ pub(crate) fn show(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
 
 /// The usual download queue takes the completed file on this same frame.
 pub(crate) fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
+    if extract::progress(&app.session).is_none() {
+        return;
+    }
+    if let Err(e) = extract::advance(&mut app.session, false) {
+        app.session.notify(e, true);
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+}
+
+/// Hidden tabs run logic without a paint pass to drain the shapes.
+pub(crate) fn progress(app: &mut RustGisApp, ctx: &egui::Context) {
     let Some((at, total)) = extract::progress(&app.session) else { return };
     let mut cancel = false;
     egui::Window::new(tl!("Extracting PMTiles")).resizable(false).collapsible(false).show(ctx, |ui| {
@@ -154,8 +165,38 @@ pub(crate) fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         ui.add(egui::ProgressBar::new(at as f32 / total.max(1) as f32).text(text));
         cancel = ui.button(tl!("Cancel")).clicked();
     });
-    if let Err(e) = extract::advance(&mut app.session, cancel) {
-        app.session.notify(e, !cancel);
+    if cancel && let Err(e) = extract::advance(&mut app.session, true) {
+        app.session.notify(e, false);
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn pmtiles_extract_paints_only_when_a_hidden_tab_resumes() {
+    // Keep the header pending so neither completion nor failure closes the window.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/world.pmtiles", server.local_addr().unwrap());
+    let mut app = RustGisApp::new(Session::new(rustgis_engine::Project::default()));
+    app.session.run("map.addTiles", &json!({"id":"atlas","url":url,"visible":false})).unwrap();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut RustGisApp| {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        output.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut app);
+    }
+    app.run_offering("map.extractTiles", "east.pmtiles", json!({"index":0,"minZoom":1,"maxZoom":1,"bounds":[0,0,12,45]}), None).unwrap();
+    let window = egui::Id::unique(Some(tl!("Extracting PMTiles")));
+    for _ in 0..8 {
+        let _ = ctx.run_logic(&Default::default(), |ctx| app.logic(ctx));
+    }
+    assert!(ctx.memory(|m| m.area_rect(window)).is_none());
+    assert_eq!(extract::progress(&app.session), Some((0, 1)));
+    frame(&mut app);
+    assert!(ctx.memory(|m| m.area_rect(window)).is_some());
+    assert!(extract::advance(&mut app.session, true).unwrap_err().contains("cancelled"));
 }

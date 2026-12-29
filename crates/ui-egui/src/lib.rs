@@ -11666,6 +11666,7 @@ impl RustGisApp {
             return;
         }
         i18n::set_current(self.lang());
+        extracttiles::progress(self, &ctx);
         let t = theme::Tokens::get(&ctx);
         // Before the shortcuts and the panes: the text being typed in the Format pane is saved
         // while the window is behind another.

@@ -2,7 +2,7 @@
 //! reads are advanced between frames. The pending file owns the browser job:
 //! rollback, project replacement and delivery use the usual file identities.
 
-use rustgis_data::loss::{Note, Notes};
+use rustgis_data::loss::{LossCode, Note, Notes};
 use rustgis_map::tiles::{TileKind, is_web};
 use rustgis_render::rustgis_tiles::{
     cache,
@@ -48,9 +48,15 @@ fn prepare(s: &Session, p: &Value) -> Result<(String, Job), String> {
 }
 
 fn result(path: String, data: Extracted, download: bool) -> Result<Wrote, String> {
-    let Extracted { bytes, tiles, min_zoom, max_zoom } = data;
+    let Extracted { bytes, tiles, min_zoom, max_zoom, skipped_zooms } = data;
     let mut notes = Notes::default();
-    let answer = json!({"path":path,"tiles":tiles,"minZoom":min_zoom,"maxZoom":max_zoom,"bytes":bytes.len()});
+    let answer = json!({"path":path,"tiles":tiles,"minZoom":min_zoom,"maxZoom":max_zoom,"bytes":bytes.len(),"skippedZooms":skipped_zooms});
+    if !skipped_zooms.is_empty() {
+        notes.push(Note::loss(
+            LossCode::DroppedPmtilesZooms,
+            format!("{path}: skipped {} zoom levels outside the source archive's range: {skipped_zooms:?}", skipped_zooms.len()),
+        ));
+    }
     notes.push(Note::plain(format!("Exported {path}: {tiles} tiles at zooms {min_zoom}–{max_zoom}")));
     let download = exports::place(download, &path, bytes)?;
     if download.is_none() {

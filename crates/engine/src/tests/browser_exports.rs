@@ -56,7 +56,10 @@ fn pmtiles_extract_download_matches_the_file() {
     let file = path.to_str().unwrap();
     let args = to(&params, file);
     let undo = desktop.undo_depth();
+    let mark = desktop.notice_mark();
     let answer = desktop.run("map.extractTiles", &args).unwrap();
+    assert!(desktop.notices_since(mark).iter().all(|n| n.loss().is_none()));
+    assert_eq!(answer["skippedZooms"], json!([]));
     assert_eq!(desktop.undo_depth(), undo);
     assert_eq!(answer["tiles"], 1);
     assert!(sent.load(Ordering::Relaxed) < 32 << 10, "must not download the western tile");
@@ -77,6 +80,23 @@ fn pmtiles_extract_download_matches_the_file() {
     assert_eq!(name, "east.pmtiles");
     assert_eq!(bytes, std::fs::read(file).unwrap());
     assert_eq!(delivered.unwrap()["tiles"], 1);
+
+    let mark = web.notice_mark();
+    let mut wider = params.clone();
+    wider["minZoom"] = json!(0);
+    wider["maxZoom"] = json!(3);
+    let pending = web.run("map.extractTiles", &wider).unwrap();
+    while extract::progress(&web).is_some() {
+        extract::advance(&mut web, false).unwrap();
+    }
+    let (_, bytes, delivered) = deliver(&mut web, &pending, None);
+    assert_eq!(bytes, std::fs::read(file).unwrap());
+    assert_eq!(delivered.unwrap()["skippedZooms"], json!([0, 2, 3]));
+    let notices = web.notices_since(mark);
+    let losses: Vec<_> = notices.iter().filter(|n| n.loss().is_some()).collect();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].loss(), Some(rustgis_data::loss::LossCode::DroppedPmtilesZooms));
+    assert!(losses[0].text.contains("east.pmtiles") && losses[0].text.contains("[0, 2, 3]"));
     web.run("map.extractTiles", &params).unwrap();
     assert!(extract::advance(&mut web, true).unwrap_err().contains("cancelled"));
     assert!(web.take_gp_files().is_empty());
