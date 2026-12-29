@@ -402,6 +402,11 @@ fn resolve_anew(spec: &Spec, key: String, epoch: u64) -> Resolve {
             },
             Kind::PmTiles => match pmtiles::info(&spec.url) {
                 Ok(Some(info)) => {
+                    if let Err(reason) = crate::protomaps::check(&info)
+                        && crate::protomaps::requested(&spec.style_layers)
+                    {
+                        return Resolve::Failed(reason.into());
+                    }
                     let archive = Archive {
                         tiles: pmtiles::template(&spec.url),
                         vector: info.tile_type.is_vector(),
@@ -1814,6 +1819,64 @@ mod tests {
         own.style_layers = "{not json".into();
         let Resolve::Ready(v) = resolve(&own) else { panic!("not ready") };
         assert!(v.style.layers.len() > 10);
+    }
+
+    #[test]
+    fn protomaps_flavours_draw_and_pick_the_same_water() {
+        use crate::{draw, mvt, protomaps};
+        let _turn = cache::turn();
+        let tile = mvt::encode(&mvt::Tile {
+            layers: vec![mvt::Layer {
+                name: "water".into(),
+                extent: 4096,
+                features: vec![mvt::Feature {
+                    id: Some(5),
+                    kind: mvt::GeomKind::Polygon,
+                    props: vec![],
+                    geometry: vec![vec![[1024.0, 1024.0], [3072.0, 1024.0], [3072.0, 3072.0], [1024.0, 3072.0], [1024.0, 1024.0]]],
+                }],
+            }],
+        });
+        let path = std::env::temp_dir().join(format!("rustgis-water-{}.pmtiles", std::process::id()));
+        let archive = pmtiles::tests::archive(&[(0, 0, 0, tile)], 1, false, r#"{"vector_layers":[{"id":"water"}]}"#);
+        std::fs::write(&path, archive).unwrap();
+        let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
+        let wait = std::time::Duration::from_secs(5);
+        pmtiles::info_blocking(&layer.url, wait).unwrap();
+        let frame = draw::tests::world_frame();
+        let mut colours = std::collections::HashSet::new();
+        for name in ["light", "dark", "white", "grayscale", "black"] {
+            layer.style_layers = protomaps::layers(name).unwrap().to_string();
+            let mut pm = tiny_skia::Pixmap::new(64, 64).unwrap();
+            draw::draw(&mut pm, &layer, 1.0, &frame, true);
+            cache::wait(wait);
+            let result = draw::draw(&mut pm, &layer, 1.0, &frame, true);
+            assert!(result.error.is_none(), "{name}: {:?}", result.error);
+            let water = pm.pixel(32, 32).unwrap();
+            assert_eq!(water.alpha(), 255, "{name}");
+            assert!(colours.insert((water.red(), water.green(), water.blue())), "{name}");
+            assert_eq!(pm.pixel(0, 0).unwrap().alpha(), 0, "no canvas fill beyond a regional archive");
+            let picks = draw::pick(&layer, 0.0, 0.0, frame.m_per_px, 1.0, 5);
+            assert_eq!(picks.features[0].source_layer, "water", "{name}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn protomaps_reports_incompatible_headers_even_when_they_arrive_after_add() {
+        let _turn = cache::turn();
+        for code in [1, 2] {
+            let path = std::env::temp_dir().join(format!("rustgis-flavour-{code}-{}.pmtiles", std::process::id()));
+            let archive = pmtiles::tests::archive(&[(0, 0, 0, vec![1])], code, false, r#"{"vector_layers":[{"id":"tracts"}]}"#);
+            std::fs::write(&path, archive).unwrap();
+            let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
+            layer.style_layers = crate::protomaps::layers("dark").unwrap().to_string();
+            pmtiles::info_blocking(&layer.url, std::time::Duration::from_secs(5)).unwrap();
+            assert!(matches!(resolve(&layer), Resolve::Failed(e) if e.contains("Protomaps")));
+            layer.style_layers.clear();
+            assert!(matches!(resolve(&layer), Resolve::Ready(_)), "Automatic still works");
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     /// Explicit archive layers take precedence over metadata and the basemap guess; a custom
