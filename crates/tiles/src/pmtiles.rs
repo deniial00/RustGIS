@@ -954,6 +954,12 @@ fn find(archive: String, info: Arc<Info>, id: u64, dir: Arc<Vec<Entry>>, depth: 
             done(Err("a tile outside the archive".into()));
             return;
         };
+        // No HTTP response to validate for an empty tile. Still apply the
+        // declared compression, as a missing compressed stream is malformed.
+        if e.length == 0 {
+            done(tile.decode(Vec::new()));
+            return;
+        }
         read(
             &archive,
             at,
@@ -1112,7 +1118,7 @@ fn read(archive: &str, at: u64, len: u64, done: RangeDone) {
         return;
     }
     if len == 0 {
-        done(Ok((Vec::new(), Validators::default())));
+        done(Err("empty PMTiles directory range".into()));
         return;
     }
     if len > MAX_BYTES as u64 {
@@ -2397,7 +2403,8 @@ pub(crate) mod tests {
         let _turn = crate::cache::turn();
         for (case, change) in ["metadata", "leaf", "tile", "modified", "missing", "stable"].into_iter().enumerate() {
             let url = format!("https://example.invalid/version-{case}.pmtiles");
-            let bytes = archive(&[(0, 0, 0, vec![1, 2, 3])], 1, true, "{}");
+            // An empty tile precedes a real range at the very same offset.
+            let bytes = archive(&[(0, 0, 0, vec![]), (1, 1, 0, vec![1, 2, 3])], 1, true, "{}");
             let change_at = u64_at(
                 &bytes,
                 match change {
@@ -2429,9 +2436,10 @@ pub(crate) mod tests {
             if change != "metadata" {
                 info_blocking(&url, Duration::from_secs(5)).unwrap();
             }
-            let got = Extract::new(url, [0., 0., 1., 1.], 0, 0, 4096).unwrap().run();
+            let got = Extract::new(url, [0., 0., 1., 1.], 0, 1, 4096).unwrap().run();
             if change == "stable" {
-                assert_eq!(got.unwrap().tiles, 1);
+                let got = got.unwrap();
+                assert_eq!((got.tiles, got.min_zoom, got.max_zoom), (1, 1, 1));
             } else {
                 assert!(matches!(got, Err(e) if e.contains("changed")), "{change}");
             }

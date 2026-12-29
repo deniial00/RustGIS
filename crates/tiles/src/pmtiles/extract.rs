@@ -176,13 +176,13 @@ impl Extract {
                 match rx.recv_timeout(Duration::from_millis(40)) {
                     Ok(r) => Some(r),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(e) => return Err(e.to_string()),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.interrupted()),
                 }
             } else {
                 match rx.try_recv() {
                     Ok(r) => Some(r),
                     Err(mpsc::TryRecvError::Empty) => None,
-                    Err(e) => return Err(e.to_string()),
+                    Err(mpsc::TryRecvError::Disconnected) => return Err(self.interrupted()),
                 }
             };
             let Some(reply) = reply else {
@@ -232,6 +232,11 @@ impl Extract {
             }
         }
         Ok(None)
+    }
+
+    // Reload can drop a pending header or leaf callback without sending a reply.
+    fn interrupted(&self) -> String {
+        self.check_source().err().unwrap_or_else(|| "the PMTiles range read was interrupted; try again".into())
     }
 
     fn check_source(&self) -> Result<(), String> {
@@ -316,6 +321,26 @@ mod tests {
         let mut read = new();
         crate::cache::record_sign_out();
         assert!(matches!(dropped(&mut read), Err(e) if e.contains("sign-in")));
+    }
+
+    #[test]
+    fn pmtiles_extract_explains_a_disconnected_range_read() {
+        let _turn = crate::cache::turn();
+        let archive = "/extract-interrupted.pmtiles";
+        let pending = || {
+            let mut read = Extract::new(archive.into(), [0., 0., 1., 1.], 0, 0, 4096).unwrap();
+            let (tx, rx) = mpsc::channel();
+            read.waiting = Some((Instant::now(), rx));
+            drop(tx);
+            read
+        };
+        assert!(matches!(pending().advance(), Err(e) if e.contains("interrupted")));
+        let mut read = pending();
+        crate::cache::reload_archive(archive);
+        assert!(matches!(read.advance(), Err(e) if e.contains("source changed")));
+        let mut read = pending();
+        crate::cache::record_sign_out();
+        assert!(matches!(read.batch(true), Err(e) if e.contains("sign-in")));
     }
 
     #[test]
