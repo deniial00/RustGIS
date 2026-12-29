@@ -163,6 +163,7 @@ pub struct Dialogs {
     /// The saved connection this dialog was opened on, by id (see `connectionui::picked`).
     pub connection: Option<String>,
     pub(crate) move_token: crate::move_token::Choice,
+    pub(crate) url_retry: Option<crate::move_token::Retry>,
     /// Choices found for the dialog (database or GeoPackage tables; delimited text columns).
     pub list: Vec<String>,
     /// The database or GeoPackage file whose tables were last listed.
@@ -3113,7 +3114,7 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             }
         }
         crate::move_token::prepare(app, &mut p)?;
-        app.run("ui.addUrl", p).map(|_| ())
+        crate::move_token::submit_url(app, p)
     })
 }
 
@@ -7968,6 +7969,87 @@ mod tests {
             };
             assert!(!address.contains("RGSYNTH"));
             assert_eq!(logins::apply(address).unwrap().unwrap().url, url);
+        }
+    }
+
+    #[test]
+    fn move_token_deferred_failure_restores_only_its_own_clean_form() {
+        use egui_kittest::kittest::Queryable;
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher(|_, done| done(Err("offline".into())));
+        let clean = "https://move-ui757.example/retry.geojson?style=light";
+        for later in [false, true] {
+            let mut h = move_token_dialog("addUrl", &format!("{clean}&token=RGSYNTH_deferred757"));
+            h.state_mut().dialogs.a = "Roads".into();
+            choose_move(&mut h);
+            h.get_by_label("Move and Add").click();
+            h.run_steps(3);
+            let app = h.state_mut();
+            assert!(app.dialogs.open.is_none());
+            let chosen = app.session.connections.find("Second").unwrap().id.clone();
+            if later {
+                app.run("ui.dialog", json!({"name":"addUrl"})).unwrap();
+                app.dialogs.text = "https://elsewhere.example/new.geojson".into();
+            }
+            app.poll_data_downloads();
+            assert!(app.ui.downloads.is_empty());
+            assert_eq!(app.dialogs.open, Some("addUrl"));
+            if later {
+                assert_eq!(app.dialogs.text, "https://elsewhere.example/new.geojson");
+                assert!(app.dialogs.connection.is_none());
+                assert!(app.dialogs.error.is_none());
+            } else {
+                assert_eq!(app.dialogs.text, clean);
+                assert_eq!(app.dialogs.a, "Roads");
+                assert_eq!(app.dialogs.connection.as_ref(), Some(&chosen));
+                assert!(!app.dialogs.error.as_ref().unwrap().contains("RGSYNTH"));
+                h.run_steps(3);
+                h.get_by_label("Add").click();
+                h.run_steps(3);
+                let params = &h.state().ui.downloads[0].params;
+                assert_eq!(params["connection"], chosen);
+                assert_eq!(params["name"], "Roads");
+                assert!(!params.to_string().contains("RGSYNTH"));
+            }
+        }
+    }
+
+    #[test]
+    fn move_token_follows_the_probe_to_its_download_and_respects_cancellation() {
+        use egui_kittest::kittest::Queryable;
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher(|_, done| done(Err("offline".into())));
+        let clean = "https://move-ui757.example/roads.tif";
+        for cancel in [false, true] {
+            let mut h = move_token_dialog("addUrl", &format!("{clean}?token=RGSYNTH_probe757"));
+            choose_move(&mut h);
+            h.get_by_label("Move and Add").click();
+            h.run_steps(3);
+            let app = h.state_mut();
+            assert!(app.dialogs.open.is_none());
+            let probe = &app.ui.cog_probes[0].2;
+            *probe.lock().unwrap() = Some(Ok(false));
+            // Delay the transfer's answer until after the probe has been consumed.
+            let callbacks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let hold = callbacks.clone();
+            cache::set_fetcher(move |_, done| hold.lock().unwrap().push(done));
+            app.poll_data_downloads();
+            let id = app.ui.downloads[0].id;
+            if cancel {
+                app.cancel_download(id);
+            }
+            let done = callbacks.lock().unwrap().pop().unwrap();
+            done(Err("offline".into()));
+            cache::set_fetcher(|_, done| done(Err("offline".into())));
+            app.poll_data_downloads();
+            if cancel {
+                assert!(app.dialogs.open.is_none());
+                assert!(app.dialogs.url_retry.is_none());
+            } else {
+                assert_eq!(app.dialogs.open, Some("addUrl"));
+                assert_eq!(app.dialogs.text, clean);
+                assert_eq!(app.dialogs.connection.as_ref(), Some(&app.session.connections.find("Second").unwrap().id));
+            }
         }
     }
 

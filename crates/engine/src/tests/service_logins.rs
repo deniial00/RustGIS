@@ -682,6 +682,14 @@ impl SecretStore for CountingStore {
         self.inner.save(account, value)
     }
 
+    fn save_new_connection(&self, account: &str, value: &Secret) -> Result<bool, SecretError> {
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        if self.refuse_save.load(Ordering::SeqCst) {
+            return Err(SecretError::Denied);
+        }
+        self.inner.save_new_connection(account, value)
+    }
+
     fn delete(&self, account: &str) -> Result<(), SecretError> {
         self.deletes.fetch_add(1, Ordering::SeqCst);
         if self.compete_on_delete.load(Ordering::SeqCst) {

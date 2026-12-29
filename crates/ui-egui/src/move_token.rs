@@ -115,3 +115,82 @@ pub(crate) fn prepare(app: &mut RustGisApp, params: &mut Value) -> Result<(), St
     params["connection"] = Value::String(id);
     Ok(())
 }
+
+/// The last submitted URL form lives in Dialogs until the next opening. Its other fields
+/// (name, area, options and connection) are already there. Keep only the cleaned address,
+/// never a bound URL or the original paste. A repeated URL is not a request identity.
+pub(crate) struct Retry {
+    owner: crate::dialogs::MapOwner,
+    generation: u64,
+    address: String,
+    waiting: Waiting,
+}
+
+enum Waiting {
+    Starting,
+    Probe(std::sync::Weak<std::sync::Mutex<Option<Result<bool, String>>>>),
+    Download(u64),
+}
+
+pub(crate) fn submit_url(app: &mut RustGisApp, params: Value) -> Result<(), String> {
+    if app.dialogs.connection.is_none() {
+        return app.run("ui.addUrl", params).map(|_| ());
+    }
+    app.dialogs.url_retry = Some(Retry {
+        owner: crate::dialogs::MapOwner::of(&app.session),
+        generation: app.session.connections.generation,
+        address: std::mem::take(&mut app.dialogs.text),
+        waiting: Waiting::Starting,
+    });
+    let result = app.run("ui.addUrl", params);
+    if let Some(retry) = app.dialogs.url_retry.take_if(|r| result.is_err() || matches!(r.waiting, Waiting::Starting)) {
+        app.dialogs.text = retry.address;
+    }
+    result.map(|_| ())
+}
+
+impl Retry {
+    pub(crate) fn downloading(&mut self, id: u64) {
+        if matches!(self.waiting, Waiting::Starting) {
+            self.waiting = Waiting::Download(id);
+        }
+    }
+
+    pub(crate) fn probing(&mut self, slot: &crate::Slot<Result<bool, String>>) {
+        if matches!(self.waiting, Waiting::Starting) {
+            self.waiting = Waiting::Probe(std::sync::Arc::downgrade(slot));
+        }
+    }
+
+    /// The probe may now start a transfer of its own. Only follow this probe's continuation.
+    pub(crate) fn resume(&mut self, slot: &crate::Slot<Result<bool, String>>) {
+        if let Waiting::Probe(probe) = &self.waiting
+            && probe.as_ptr() == std::sync::Arc::as_ptr(slot)
+        {
+            self.waiting = Waiting::Starting;
+        }
+    }
+}
+
+/// A failure may reopen only the form that submitted this exact download or probe. Opening
+/// another dialog drops the retry, even if the new one has since been closed.
+pub(crate) fn finished(app: &mut RustGisApp, download: Option<u64>, error: Option<&str>) {
+    let Some(retry) = &app.dialogs.url_retry else { return };
+    match (&retry.waiting, download) {
+        (Waiting::Starting, None) => {}
+        (Waiting::Download(id), Some(done)) if *id == done => {}
+        _ => return,
+    }
+    if let Some(retry) = app.dialogs.url_retry.take()
+        && let Some(error) = error
+        && app.dialogs.open.is_none()
+        && retry.owner.in_view(&app.session)
+        && retry.generation == app.session.connections.generation
+    {
+        app.dialogs.open = Some("addUrl");
+        app.dialogs.opened = app.dialogs.opened.wrapping_add(1);
+        app.dialogs.ask_focus = true;
+        app.dialogs.text = retry.address;
+        app.dialogs.error = Some(i18n::shaped(&connectionui::translated(rustgis_engine::Session::redacted(error).as_str())));
+    }
+}

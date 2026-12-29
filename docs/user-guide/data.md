@@ -1644,6 +1644,8 @@ search, which looks up records rather than adding a layer). If it has one reusab
 **Login** set to **None**, you can tick **Move token to a saved connection**. Choose the
 connection, even if there's only one. For plain HTTP, confirm sending the login unencrypted.
 **Remember on this computer** is a separate choice, off by default and unavailable in the browser.
+On Android a moved token lasts only for this session, even if you ask to remember it: the phone's
+store can't reserve an empty account for the move.
 
 **Move and Add** or **Move and Connect** sets the connection's query login, or its ArcGIS
 token login for `token` on an ArcGIS connection, before requesting the layer. The connection
@@ -1651,9 +1653,11 @@ now supplies that login for other requests at its origin too. Existing layers th
 chosen connection can start using it, even in place of a token with the same name in their
 address. Layers set to anonymous or assigned to another connection keep that choice.
 A failed login leaves the address alone. A failed download doesn't undo a successful login.
-If the store refuses or already has a secret for that ID, the new login lasts only for this
-session and RustGIS says so. To stop using it, log out; to remove the method too, edit the
-connection and choose **None**.
+If a download fails, **Add Data From URL** reopens with the token removed and your connection
+selected, unless you've opened another dialog, changed connections or left that map.
+If the store is busy, can't reserve an empty account or already has a secret for that ID, the
+new login lasts only for this session and RustGIS says so. To stop using it, log out; to remove
+the method too, edit the connection and choose **None**.
 
 Leave the box off to add as before, or cancel without changing the connection. RustGIS doesn't
 create a connection from a token, replace a configured login, or offer to move a signature,
