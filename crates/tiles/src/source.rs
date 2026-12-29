@@ -1823,23 +1823,36 @@ mod tests {
     }
 
     #[test]
-    fn protomaps_flavours_draw_and_pick_the_same_water() {
+    fn protomaps_flavours_draw_and_pick_water_and_both_road_schemas() {
         use crate::{draw, mvt, protomaps};
         let _turn = cache::turn();
+        let road = |x, key: &str, class: &str| mvt::Feature {
+            id: None,
+            kind: mvt::GeomKind::LineString,
+            props: vec![(key.into(), mvt::Value::String(class.into()))],
+            geometry: vec![vec![[x, 1024.0], [x, 3072.0]]],
+        };
         let tile = mvt::encode(&mvt::Tile {
-            layers: vec![mvt::Layer {
-                name: "water".into(),
-                extent: 4096,
-                features: vec![mvt::Feature {
-                    id: Some(5),
-                    kind: mvt::GeomKind::Polygon,
-                    props: vec![],
-                    geometry: vec![vec![[1024.0, 1024.0], [3072.0, 1024.0], [3072.0, 3072.0], [1024.0, 3072.0], [1024.0, 1024.0]]],
-                }],
-            }],
+            layers: vec![
+                mvt::Layer {
+                    name: "roads".into(),
+                    extent: 4096,
+                    features: vec![road(512.0, "pmap:kind", "medium_road"), road(3584.0, "kind", "major_road")],
+                },
+                mvt::Layer {
+                    name: "water".into(),
+                    extent: 4096,
+                    features: vec![mvt::Feature {
+                        id: Some(5),
+                        kind: mvt::GeomKind::Polygon,
+                        props: vec![],
+                        geometry: vec![vec![[1024.0, 1024.0], [3072.0, 1024.0], [3072.0, 3072.0], [1024.0, 3072.0], [1024.0, 1024.0]]],
+                    }],
+                },
+            ],
         });
         let path = std::env::temp_dir().join(format!("rustgis-water-{}.pmtiles", std::process::id()));
-        let archive = pmtiles::tests::archive(&[(0, 0, 0, tile)], 1, false, r#"{"vector_layers":[{"id":"water"}]}"#);
+        let archive = pmtiles::tests::archive(&[(0, 0, 0, tile)], 1, false, r#"{"vector_layers":[{"id":"water"},{"id":"roads"}]}"#);
         std::fs::write(&path, archive).unwrap();
         let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
         let wait = std::time::Duration::from_secs(5);
@@ -1859,6 +1872,11 @@ mod tests {
             assert_eq!(pm.pixel(0, 0).unwrap().alpha(), 0, "no canvas fill beyond a regional archive");
             let picks = draw::pick(&layer, 0.0, 0.0, frame.m_per_px, 1.0, 5);
             assert_eq!(picks.features[0].source_layer, "water", "{name}");
+            for (x, fraction) in [(8, -0.75), (56, 0.75)] {
+                assert!(pm.pixel(x, 32).unwrap().alpha() > 0, "{name} at {x}");
+                let picks = draw::pick(&layer, fraction * crate::template::HALF_WORLD, 0.0, frame.m_per_px, 1.0, 5);
+                assert_eq!(picks.features[0].source_layer, "roads", "{name} at {x}");
+            }
         }
         std::fs::remove_file(path).unwrap();
     }
@@ -1875,7 +1893,9 @@ mod tests {
             let archive = pmtiles::tests::archive(&[(0, 0, 0, vec![1])], code, false, metadata);
             std::fs::write(&path, archive).unwrap();
             let mut layer = spec(Kind::PmTiles, &path.to_string_lossy());
-            layer.style_layers = crate::protomaps::layers("dark").unwrap().to_string();
+            let mut style = crate::protomaps::layers("dark").unwrap();
+            style.as_array_mut().unwrap().rotate_left(1);
+            layer.style_layers = style.to_string();
             pmtiles::info_blocking(&layer.url, std::time::Duration::from_secs(5)).unwrap();
             assert!(matches!(resolve(&layer), Resolve::Failed(e) if e.contains("Protomaps")));
             layer.style_layers.clear();

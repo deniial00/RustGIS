@@ -1599,7 +1599,7 @@ mod tests {
         let add = |s: &mut Session, url: &str| s.run("map.addTiles", &json!({"url":url,"replace":true,"flavour":"white"}));
         assert!(add(&mut s, "https://unread.invalid/world.pmtiles").unwrap_err().contains("without replace"));
         let dir = std::env::temp_dir().join(format!("rustgis-basemap-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(format!("{name}.pmtiles")).display().to_string();
         let file = |name: &str, metadata| {
             let archive = pmtiles::NewArchive {

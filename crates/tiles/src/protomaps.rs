@@ -15,6 +15,8 @@ pub fn layers(flavour: &str) -> Result<Value, &'static str> {
         "black" => ["#000000", "#000000", "#181e24", "#212121", "#363636", "#686868", "#74797e", "#dedede"],
         _ => return Err("flavour must be light, dark, white, grayscale or black"),
     };
+    // Protomaps renamed pmap:kind to kind in schema v4.
+    let kind = json!(["coalesce", ["get", "kind"], ["get", "pmap:kind"]]);
     // Use earth polygons, not a canvas background: outside a regional archive
     // (and while its tiles load) the rest of the map must stay visible.
     Ok(json!([
@@ -22,7 +24,7 @@ pub fn layers(flavour: &str) -> Result<Value, &'static str> {
             "paint":{"fill-color":land}},
         {"id":"cover", "type":"fill", "source-layer":"landcover", "paint":{"fill-color":green,"fill-opacity":0.55}},
         {"id":"parks", "type":"fill", "source-layer":"landuse",
-            "filter":["match",["get","kind"],["park","forest","nature_reserve","national_park","grass","wood"],true,false],
+            "filter":["match",kind,["park","forest","nature_reserve","national_park","grass","wood"],true,false],
             "paint":{"fill-color":green}},
         {"id":"lakes", "type":"fill", "source-layer":"water", "filter":["==",["geometry-type"],"Polygon"],
             "paint":{"fill-color":water}},
@@ -30,17 +32,17 @@ pub fn layers(flavour: &str) -> Result<Value, &'static str> {
             "paint":{"line-color":water,"line-width":["interpolate",["linear"],["zoom"],7,0.6,16,3]}},
         {"id":"buildings", "type":"fill", "source-layer":"buildings", "minzoom":13, "paint":{"fill-color":building}},
         {"id":"streets", "type":"line", "source-layer":"roads", "minzoom":11,
-            "filter":["match",["get","kind"],["minor_road","path","other"],true,false],
+            "filter":["match",kind,["minor_road","path","other"],true,false],
             "paint":{"line-color":street,"line-width":["interpolate",["linear"],["zoom"],11,0.5,17,3]}},
         {"id":"routes", "type":"line", "source-layer":"roads",
-            "filter":["match",["get","kind"],["highway","major_road","medium_road"],true,false],
+            "filter":["match",kind,["highway","major_road","medium_road"],true,false],
             "layout":{"line-join":"round", "line-cap":"round"},
             "paint":{"line-color":highway,"line-width":["interpolate",["linear"],["zoom"],4,0.7,12,2.4,17,6]}},
         {"id":"borders", "type":"line", "source-layer":"boundaries",
             "paint":{"line-color":border,"line-width":1,"line-dasharray":[4,3]}},
         {"id":"names", "type":"symbol", "source-layer":"places",
             "layout":{"text-field":["coalesce",["get","name"],["get","name:en"]],
-                      "text-size":["match",["get","kind"],"country",16,"region",14,12],
+                      "text-size":["match",kind,"country",16,"region",14,12],
                       "symbol-sort-key":["coalesce",["get","min_zoom"],0]},
             "paint":{"text-color":ink,"text-halo-color":land,"text-halo-width":1.4}}
     ]))
@@ -74,7 +76,6 @@ pub fn check(info: &Info) -> Result<(), &'static str> {
 /// ordinary archive styles retain their previous behaviour on picture tiles.
 pub(crate) fn requested(style: &str) -> bool {
     style.contains("rustgis:protomaps")
-        && serde_json::from_str::<Value>(style)
-            .ok()
-            .is_some_and(|v| v.get(0).and_then(|r| r.pointer("/metadata/rustgis:protomaps")).and_then(Value::as_bool) == Some(true))
+        && serde_json::from_str::<Vec<Value>>(style)
+            .is_ok_and(|layers| layers.iter().any(|r| r.pointer("/metadata/rustgis:protomaps").and_then(Value::as_bool) == Some(true)))
 }
