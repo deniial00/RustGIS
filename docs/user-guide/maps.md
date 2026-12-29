@@ -628,10 +628,14 @@ The gallery also offers these tile layers.
   of `layers` or `styleLayers`. Add the same address with the same name to change the flavour;
   Undo restores the previous one. The project keeps the editable style rules, including any
   changes made in Format. **Reset archive style** returns to Automatic.
-  If the header lists a different schema, use **Automatic** instead. To replace other
-  basemaps with a remote archive, first add it without `replace` and let the header load,
-  then repeat with `"replace":true`. This keeps the old basemaps until RustGIS can check
-  the new one.
+  If the header lists a different schema, use **Automatic** instead. To replace basemaps
+  at other addresses, first add the remote archive without `replace`, let the header load,
+  then repeat with `"replace":true`.
+
+  Even without `replace`, adding the **same address** replaces a basemap with the same
+  name **or** the same style rules. If the header is already loaded, RustGIS checks it
+  first and leaves the old layer in place on a mismatch. If it arrives later and the
+  flavour doesn't fit, use **Undo** to restore the previous layer.
 - **MBTiles files** (`.mbtiles`) of raster or vector tiles, drawn as PMTiles archives are: on
   the desktop read in place a tile at a time (**Tile Archive File…**, Add Data, or drop it on the
   window); in the web app added with Add Data and held in memory for the session (a project keeps
